@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   CheckCircle2,
   ChevronDown,
+  Copy,
   Download,
   FileCode2,
   FolderArchive,
@@ -12,13 +13,17 @@ import {
   XCircle,
 } from 'lucide-react';
 import { SyncConfig } from '../types';
-import { generateAndroidApkProjectZip, generateFixedPcHtml } from '../lib/generators';
+import {
+  GITHUB_WORKFLOW_YML,
+  generateAndroidApkProjectZip,
+  generateFixedPcHtml,
+} from '../lib/generators';
 import {
   DiagnosticReport,
   openInstallUnknownSettings,
   probeEnvironmentApis,
 } from '../lib/nativeBridge';
-import { triggerAnchorDownload } from '../lib/utils';
+import { copyTextToClipboard, triggerAnchorDownload } from '../lib/utils';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface ApkCenterViewProps {
@@ -79,6 +84,15 @@ export const ApkCenterView: React.FC<ApkCenterViewProps> = ({ cfg, onToast }) =>
 
   const handleRunProbe = () => {
     setReport(probeEnvironmentApis());
+  };
+
+  const handleCopyWorkflow = async () => {
+    const ok = await copyTextToClipboard(GITHUB_WORKFLOW_YML);
+    onToast(
+      ok
+        ? 'Isi build-apk.yml disalin! Tempel di GitHub Actions → set up a workflow yourself.'
+        : 'Gagal menyalin otomatis. Buka catatan atau salin manual.'
+    );
   };
 
   return (
@@ -165,20 +179,40 @@ export const ApkCenterView: React.FC<ApkCenterViewProps> = ({ cfg, onToast }) =>
         </h3>
         <ol className="mt-3 space-y-2.5 text-sm text-slate-700 dark:text-slate-300 list-decimal list-inside leading-relaxed">
           <li>
-            Klik <strong>Unduh Proyek (.zip)</strong> lalu ekstrak seluruh isinya.
+            Klik <strong>Unduh Proyek (.zip)</strong> lalu ekstrak seluruh isinya. Pastikan isi
+            folder proyek (<span className="font-mono text-xs">settings.gradle.kts</span>,{' '}
+            <span className="font-mono text-xs">build.gradle.kts</span>, dan folder{' '}
+            <span className="font-mono text-xs">app/</span>) berada langsung di root repository,
+            bukan masih berupa file <span className="font-mono text-xs">.zip</span>.
           </li>
           <li>
             Buat repository baru di GitHub (disarankan <strong>Private</strong>) dan unggah semua
-            file termasuk folder <span className="font-mono text-xs">.github/workflows</span>.
+            file tersebut.
           </li>
           <li>
-            Buka tab <strong>Actions → Build Android APK → Run workflow</strong>.
+            Buka tab <strong>Actions</strong>. Jika muncul halaman{' '}
+            <em>Get started with GitHub Actions</em> (karena browser HP sering melewati folder
+            tersembunyi <span className="font-mono text-xs">.github</span>), ketuk{' '}
+            <strong>set up a workflow yourself →</strong>, ganti nama file menjadi{' '}
+            <span className="font-mono text-xs">build-apk.yml</span>, tempel isi YAML di bawah,
+            lalu ketuk <strong>Commit changes</strong>.
           </li>
           <li>
-            Setelah selesai (±3 menit), unduh artifact <strong>KirimFile-v4-APK</strong> lalu
-            pasang <span className="font-mono text-xs">app-debug.apk</span> di HP Anda.
+            Proses build akan berjalan otomatis (±3 menit). Setelah centang hijau, unduh artifact{' '}
+            <strong>KirimFile-v4-APK</strong> lalu pasang{' '}
+            <span className="font-mono text-xs">app-debug.apk</span> di HP Anda.
           </li>
         </ol>
+        <div className="mt-4 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleCopyWorkflow}
+            className="inline-flex items-center gap-2 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/50 px-4 py-2 text-xs font-semibold text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/50 transition min-h-[40px]"
+          >
+            <Copy className="h-3.5 w-3.5 shrink-0" />
+            <span>Salin build-apk.yml</span>
+          </button>
+        </div>
         <div className="mt-4 flex items-start gap-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/70 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-300">
           <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />
           <span>

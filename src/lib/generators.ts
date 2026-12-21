@@ -1393,7 +1393,7 @@ class MainActivity : AppCompatActivity() {
 }
 `;
 
-const GITHUB_WORKFLOW_YML = `name: Build Android APK
+export const GITHUB_WORKFLOW_YML = `name: Build Android APK
 
 on:
   workflow_dispatch:
