@@ -1,0 +1,6 @@
+{
+  "name": "Kirim File PC ↔ HP",
+  "description": "Sinkronisasi file & teks otomatis antara komputer (HTML) dan HP (PWA / APK Android) melalui Firebase Realtime Database dengan enkripsi opsional, P2P WebRTC, perbaikan Pasang APK, dan Lokasi File.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
