@@ -660,7 +660,18 @@ export default function App() {
         ? 'application/vnd.android.package-archive'
         : meta.type || 'application/octet-stream';
 
-      // Fast path: if already saved via native APK bridge, launch installer directly!
+      // Fast path: check install permission upfront & launch installer if already saved natively
+      if (isInstall && window.KirimNative?.canInstallPackages) {
+        try {
+          if (!window.KirimNative.canInstallPackages()) {
+            toast('Aktifkan izin Sumber tidak dikenal untuk Kirim File, lalu ketuk Pasang APK lagi');
+            window.KirimNative.openInstallSettings?.();
+            return;
+          }
+        } catch {
+          // continue normally if bridge check throws
+        }
+      }
       if (isInstall && dlMap[id]?.uri && window.KirimNative?.installSavedUri) {
         if (installNativeSavedApk(dlMap[id])) {
           toast('Membuka pemasang paket Android…');

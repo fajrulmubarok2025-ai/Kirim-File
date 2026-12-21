@@ -12,8 +12,10 @@ import {
 import { DownloadRecord, INTENT_VIEW_DOWNLOADS } from '../types';
 import { cacheGetBlob } from '../lib/idb';
 import {
+  checkCanInstallPackages,
   getCapabilities,
   installNativeSavedApk,
+  openInstallUnknownSettings,
   openNativeDownloads,
   openNativeSavedFile,
   saveWithFilePicker,
@@ -69,6 +71,11 @@ export const FileLocationModal: React.FC<FileLocationModalProps> = ({
       : `Folder Download browser komputer`);
 
   const handleOpenNativeFile = () => {
+    if (isApk && caps.hasCanInstallPackages && checkCanInstallPackages() === false) {
+      onToast('Aktifkan izin Sumber tidak dikenal untuk Kirim File, lalu ketuk Pasang APK lagi');
+      openInstallUnknownSettings();
+      return;
+    }
     if (isApk && caps.hasNativeInstallUri && record.uri) {
       const ok = installNativeSavedApk(record);
       if (ok) {

@@ -1,7 +1,7 @@
 import { DEFAULT_ROOM, DEFAULT_URL } from '../types';
 import { buildZipBlob, ZipEntry } from './utils';
 
-const escJsStr = (s: string): string => JSON.stringify(s || '');
+const escJsStr = (s: string): string => JSON.stringify(s || '').replace(/</g, '\\u003c');
 
 /**
  * Generates a standalone, fully fixed HTML v4 file that works identically on:
@@ -332,7 +332,12 @@ async function showLoc(id){
   const act=document.createElement("div");act.className="row";
   if(kn&&kn.openFile&&d.uri){
    const b=document.createElement("button");b.textContent=apk?"Pasang APK":"Buka File";
-   b.onclick=()=>{if(apk&&kn.installSavedUri)kn.installSavedUri(d.uri);else kn.openFile(d.uri,d.mime||"*/*");close()};
+   b.onclick=()=>{
+    if(apk&&kn.canInstallPackages&&!kn.canInstallPackages()){toast("Aktifkan izin Sumber tidak dikenal untuk Kirim File, lalu ketuk Pasang APK lagi");kn.openInstallSettings&&kn.openInstallSettings();return}
+    if(apk&&kn.installSavedUri){if(!kn.installSavedUri(d.uri))toast("Tidak bisa membuka pemasang APK — coba buka Download")}
+    else kn.openFile(d.uri,d.mime||"*/*");
+    close();
+   };
    act.append(b);
   }
   if(kn&&kn.openDownloads){
@@ -530,6 +535,7 @@ async function get(id,view,mode){
  const mime=mode==="install"?"application/vnd.android.package-archive":(meta.type||"application/octet-stream");
  if(mode==="install"){
   const kn=window.KirimNative;
+  if(kn&&kn.canInstallPackages&&!kn.canInstallPackages()){toast("Aktifkan izin Sumber tidak dikenal untuk Kirim File, lalu ketuk Pasang APK lagi");kn.openInstallSettings&&kn.openInstallSettings();return}
   if(kn&&kn.installSavedUri&&dlMap[id]&&dlMap[id].uri){if(kn.installSavedUri(dlMap[id].uri)){toast("Membuka pemasang paket Android…");return}}
   const cached=await idbGet(id);
   if(cached&&kn&&kn.beginSave){try{const r=await nativeSave(id,cached.blob,meta.name,mime,true);if(r){dlSave(id,{n:meta.name,s:cached.blob.size,mime,uri:r.uri,path:r.path,source:"native"});toast(r.installed?"Membuka pemasang paket Android…":"Tersimpan di "+r.path);render();return}}catch(x){}}
@@ -537,7 +543,7 @@ async function get(id,view,mode){
  }
  const ac=new AbortController();e.dataset.busy=1;e.dataset.sig="";const a=e.querySelector(".act");a.innerHTML="";
  const cb=document.createElement("button");cb.className="d";cb.textContent="Batal";cb.onclick=()=>ac.abort();a.append(cb);
- wake(1);const t0=Date.now();let okDl=false;
+ wake(1);const t0=Date.now();let okDl=false,openLocAfter=false;
  try{
   const cached=!view?await idbGet(id):null;
   let blob=cached?cached.blob:null;
@@ -559,11 +565,13 @@ async function get(id,view,mode){
   }else{
    safeDl(blob,meta.name);
    dlSave(id,{n:meta.name,s:blob.size,mime,path:isAndroid?"Download/"+meta.name:"Folder Download browser",source:"browser"});
-   toast(mode==="install"?"APK tersimpan: ketuk Lokasi file untuk membuka Download":"Terunduh: "+meta.name+" — ketuk Lokasi file");
+   if(mode==="install"){toast("APK tersimpan — buka folder Download untuk memasang");openLocAfter=true}
+   else toast("Terunduh: "+meta.name+" — ketuk Lokasi file");
    okDl=true;
   }
  }catch(er){e.querySelector(".bar").classList.add("hide");msg(er.name==="AbortError"?"Unduhan dibatalkan":"Gagal: "+er.message,er.name==="AbortError"?"":"err")}
  finally{wake(-1);delete e.dataset.busy;a.innerHTML="";render()}
+ if(openLocAfter)showLoc(id);
  if(okDl&&cfg.burn)burnCheck(id,m)}
 
 async function del(id){if(!await ask("Hapus kiriman ini dari server?"))return;const m=files[id];try{await api("/files/"+id,"DELETE");if(!m||m.kind!=="text"){await api("/chunks/"+id,"DELETE");api("/p2p/"+id,"DELETE").catch(()=>{})}delete files[id];idbDel(id);render()}catch(e){msg(e.message,"err")}}
@@ -633,7 +641,7 @@ $("#save").onclick=()=>{const u=$("#url").value.trim(),r=$("#room").value.trim()
 $("#reset").onclick=()=>{cfg.url=DEF.url;cfg.room=DEF.room;cfg.name=DEF_ME;cfg.pass="";$("#url").value=cfg.url;$("#room").value=cfg.room;$("#devName").value=cfg.name;$("#pass").value="";keyCache={k:null,sig:""};metaCache.clear();persist();updateHeader();connect()};
 $("#cleanOrphan").onclick=async()=>{try{const[f,c]=await Promise.all([fetch(base()+"/files.json?shallow=true").then(r=>r.json()),fetch(base()+"/chunks.json?shallow=true").then(r=>r.json())]);const orphans=Object.keys(c||{}).filter(k=>!(f||{})[k]);if(!orphans.length)return toast("Server bersih");for(const k of orphans)await api("/chunks/"+k,"DELETE");toast(orphans.length+" sampah dibersihkan")}catch(e){msg(e.message,"err")}};
 $("#qrShow").onclick=()=>{const w=$("#qrBox");if(!w.classList.contains("hide")){w.classList.add("hide");return}if(qrDraw($("#qrCv"),"kf|"+$("#url").value.trim()+"|"+$("#room").value.trim()))w.classList.remove("hide");else toast("URL terlalu panjang untuk QR")};
-$("#apiProbe").onclick=()=>{const L=[];for(const k of["KirimNative","AndroidAPI","Android","Capacitor"]){const o=window[k];if(!o){L.push(k+": tidak ada");continue}const ns=new Set();try{for(const n in o)ns.add(n)}catch(e){}try{Object.getOwnPropertyNames(o).forEach(n=>ns.add(n))}catch(e){}L.push(k+" ("+typeof o+"):\\n"+([...ns].sort().join(", ")||"(kosong)"))}ask(L.join("\\n\\n"),null,"Tutup")};
+$("#apiProbe").onclick=()=>{const L=["Origin: "+(location.origin||location.protocol),"Web Crypto: "+(encOk?"Aktif":"Tidak aktif")];for(const k of["KirimNative","AndroidAPI","Android","Capacitor"]){const o=window[k];if(!o){L.push(k+": tidak ada");continue}const ns=new Set();try{for(const n in o)ns.add(n)}catch(e){}try{Object.getOwnPropertyNames(o).forEach(n=>ns.add(n))}catch(e){}L.push(k+" ("+typeof o+"):\\n"+([...ns].sort().join(", ")||"(kosong)"))}ask(L.join("\\n\\n"),null,"Tutup")};
 let qrStream=null;const qrStop=()=>{if(qrStream)qrStream.getTracks().forEach(t=>t.stop());qrStream=null;$("#qrVid").classList.add("hide")};
 $("#qrVid").onclick=qrStop;
 $("#qrScan").onclick=async()=>{if(!("BarcodeDetector" in window)||!navigator.mediaDevices)return toast("Pindai QR tidak didukung browser ini");const v=$("#qrVid");try{qrStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:"environment"}})}catch(e){return toast("Izin kamera ditolak")}v.srcObject=qrStream;v.classList.remove("hide");await v.play();const bd=new BarcodeDetector({formats:["qr_code"]});const loop=async()=>{if(!qrStream)return;try{const r=await bd.detect(v),t=r[0]&&r[0].rawValue;if(t&&t.startsWith("kf|")){const p=t.split("|");qrStop();$("#url").value=p[1];$("#room").value=p[2];$("#save").click();return}}catch(e){}setTimeout(loop,300)};loop()};
@@ -671,7 +679,6 @@ const ROOT_BUILD_GRADLE_KTS = `plugins {
 
 const GRADLE_PROPERTIES = `org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
 android.useAndroidX=true
-android.enableJetifier=true
 kotlin.code.style=official
 android.nonTransitiveRClass=true
 `;
@@ -730,6 +737,20 @@ const ANDROID_MANIFEST_XML = `<?xml version="1.0" encoding="utf-8"?>
 
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="application/vnd.android.package-archive" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW_DOWNLOADS" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="vnd.android.document/directory" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
@@ -767,9 +788,57 @@ const FILE_PATHS_XML = `<?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <external-path name="downloads" path="Download/" />
     <external-path name="external_files" path="." />
+    <external-files-path name="app_downloads" path="Download/" />
     <cache-path name="kirim_cache" path="kirim_apk/" />
     <files-path name="internal_files" path="." />
 </paths>
+`;
+
+const IC_LAUNCHER_ADAPTIVE_XML = `<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/ic_launcher_background" />
+    <foreground android:drawable="@drawable/ic_launcher_foreground" />
+</adaptive-icon>
+`;
+
+const IC_LAUNCHER_BG_XML = `<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#0284C7"
+        android:pathData="M0,0h108v108h-108z" />
+</vector>
+`;
+
+const IC_LAUNCHER_FG_XML = `<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="128"
+    android:viewportHeight="128">
+    <group
+        android:scaleX="0.62"
+        android:scaleY="0.62"
+        android:translateX="24.32"
+        android:translateY="24.32">
+        <path
+            android:pathData="M34,50H90M74,34L90,50L74,66"
+            android:strokeWidth="10"
+            android:strokeColor="#FFFFFF"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <path
+            android:pathData="M94,78H38M54,62L38,78L54,94"
+            android:strokeWidth="10"
+            android:strokeAlpha="0.9"
+            android:strokeColor="#FFFFFF"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+    </group>
+</vector>
 `;
 
 const STRINGS_XML = `<?xml version="1.0" encoding="utf-8"?>
@@ -806,9 +875,11 @@ import android.webkit.DownloadListener
 import android.webkit.JavascriptInterface
 import android.webkit.MimeTypeMap
 import android.webkit.PermissionRequest
+import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -818,6 +889,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.webkit.WebViewAssetLoader
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
@@ -827,8 +899,14 @@ import java.util.concurrent.ConcurrentHashMap
 class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
+    private lateinit var assetLoader: WebViewAssetLoader
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
     private val pendingTempFiles = ConcurrentHashMap<String, PendingSave>()
+
+    private companion object {
+        const val APP_HOST = "appassets.androidplatform.net"
+        const val APP_URL = "https://$APP_HOST/assets/index.html"
+    }
 
     private data class PendingSave(
         val file: File,
@@ -863,9 +941,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val storagePermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) {
+            Toast.makeText(this, "Izin penyimpanan diperlukan di Android 9 ke bawah", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // WebViewAssetLoader menyajikan assets/ lewat origin HTTPS resmi
+        // sehingga Web Crypto AES-GCM, IndexedDB, localStorage, SSE & kamera aktif penuh.
+        assetLoader = WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .build()
 
         webView = WebView(this)
         setContentView(webView)
@@ -874,7 +966,7 @@ class MainActivity : AppCompatActivity() {
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
-            allowFileAccess = true
+            allowFileAccess = false
             allowContentAccess = true
             mediaPlaybackRequiresUserGesture = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
@@ -883,7 +975,7 @@ class MainActivity : AppCompatActivity() {
             setSupportZoom(false)
         }
 
-        // Penting: daftarkan bridge native "KirimNative" untuk Pasang APK & Lokasi File
+        // Daftarkan bridge native "KirimNative" untuk Pasang APK & Lokasi File
         webView.addJavascriptInterface(KirimNativeBridge(), "KirimNative")
 
         webView.webChromeClient = object : WebChromeClient() {
@@ -903,7 +995,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     fileChooserLauncher.launch(intent)
                     true
-                } catch (e: Exception) {
+                } catch (_: Exception) {
                     fileUploadCallback = null
                     false
                 }
@@ -925,6 +1017,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView,
+                request: WebResourceRequest
+            ): WebResourceResponse? {
+                return assetLoader.shouldInterceptRequest(request.url)
+            }
+
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 request: WebResourceRequest?
@@ -936,15 +1035,15 @@ class MainActivity : AppCompatActivity() {
                     return true
                 }
                 if (scheme == "http" || scheme == "https") {
-                    // Buka link eksternal di browser HP agar halaman sync tetap aktif
                     val host = uri.host ?: ""
-                    if (!host.contains("firebasedatabase.app")) {
-                        return try {
-                            startActivity(Intent(Intent.ACTION_VIEW, uri))
-                            true
-                        } catch (_: Exception) {
-                            false
-                        }
+                    if (host == APP_HOST || host.contains("firebasedatabase.app")) {
+                        return false
+                    }
+                    return try {
+                        startActivity(Intent(Intent.ACTION_VIEW, uri))
+                        true
+                    } catch (_: Exception) {
+                        false
                     }
                 }
                 return false
@@ -959,7 +1058,7 @@ class MainActivity : AppCompatActivity() {
                     val req = DownloadManager.Request(Uri.parse(url)).apply {
                         setMimeType(mimeType)
                         setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                        val guess = android.webkit.URLUtil.guessFileName(url, contentDisposition, mimeType)
+                        val guess = URLUtil.guessFileName(url, contentDisposition, mimeType)
                         setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, guess)
                     }
                     dm.enqueue(req)
@@ -976,8 +1075,7 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        // Gunakan localhost virtual agar Web Crypto AES-GCM & IndexedDB aktif penuh
-        webView.loadUrl("file:///android_asset/index.html")
+        webView.loadUrl(APP_URL)
     }
 
     private fun sanitizeName(name: String): String {
@@ -989,6 +1087,12 @@ class MainActivity : AppCompatActivity() {
         val ext = name.substringAfterLast('.', "").lowercase()
         if (ext == "apk") return "application/vnd.android.package-archive"
         return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+    }
+
+    private fun toastUi(msg: String, isLong: Boolean = false) {
+        runOnUiThread {
+            Toast.makeText(this, msg, if (isLong) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun saveTempFileToDownloads(tempFile: File, rawName: String, rawMime: String): Pair<Uri, String> {
@@ -1013,7 +1117,16 @@ class MainActivity : AppCompatActivity() {
             resolver.update(uri, values, null, null)
             Pair(uri, "Download/$safeName")
         } else {
-            val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            val canWritePublic = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+            val dir = if (canWritePublic) {
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            } else {
+                runOnUiThread { storagePermLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE) }
+                getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: File(filesDir, "Download")
+            }
             if (!dir.exists()) dir.mkdirs()
             val outFile = File(dir, safeName)
             FileInputStream(tempFile).use { input ->
@@ -1024,29 +1137,46 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun copyContentUriToApkCache(uri: Uri): Uri? {
+        return try {
+            if (uri.authority == "$packageName.fileprovider") return uri
+            val dir = File(cacheDir, "kirim_apk")
+            if (!dir.exists()) dir.mkdirs()
+            val dst = File(dir, "install_\${System.currentTimeMillis()}.apk")
+            contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(dst).use { out -> input.copyTo(out) }
+            } ?: return null
+            FileProvider.getUriForFile(this, "$packageName.fileprovider", dst)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun launchApkInstaller(apkUri: Uri): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
-            runOnUiThread {
-                Toast.makeText(
-                    this,
-                    "Aktifkan izin 'Install unknown apps' untuk Kirim File, lalu ketuk Pasang APK lagi",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
+            toastUi(
+                "Aktifkan izin 'Install unknown apps' untuk Kirim File, lalu ketuk Pasang APK lagi",
+                isLong = true
+            )
             openUnknownSourcesSettings()
             return false
         }
+        val installUri = copyContentUriToApkCache(apkUri) ?: apkUri
         return try {
             val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                setDataAndType(installUri, "application/vnd.android.package-archive")
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            startActivity(intent)
+            runOnUiThread {
+                try {
+                    startActivity(intent)
+                } catch (e: Exception) {
+                    toastUi("Tidak bisa membuka pemasang APK: \${e.message}", isLong = true)
+                }
+            }
             true
         } catch (e: Exception) {
-            runOnUiThread {
-                Toast.makeText(this, "Tidak bisa membuka pemasang APK: \${e.message}", Toast.LENGTH_LONG).show()
-            }
+            toastUi("Tidak bisa membuka pemasang APK: \${e.message}", isLong = true)
             false
         }
     }
@@ -1060,7 +1190,13 @@ class MainActivity : AppCompatActivity() {
                 ).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                startActivity(intent)
+                runOnUiThread {
+                    try {
+                        startActivity(intent)
+                    } catch (_: Exception) {
+                        toastUi("Buka Pengaturan → Aplikasi → Kirim File → Instal aplikasi tidak dikenal", isLong = true)
+                    }
+                }
                 true
             } else {
                 false
@@ -1071,34 +1207,35 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openDownloadsFolder(): Boolean {
-        // 1. Intent resmi DownloadManager
-        try {
-            val dmIntent = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            startActivity(dmIntent)
-            return true
-        } catch (_: Exception) {
-            // lanjut fallback
+        val dmIntent = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        // 2. Fallback DocumentsUI langsung ke folder Download
-        return try {
-            val uri = DocumentsContract.buildDocumentUri(
-                "com.android.externalstorage.documents",
-                "primary:Download"
-            )
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, DocumentsContract.Document.MIME_TYPE_DIR)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            startActivity(intent)
-            true
-        } catch (_: Exception) {
-            runOnUiThread {
-                Toast.makeText(this, "Buka aplikasi File/Berkas → folder Download", Toast.LENGTH_LONG).show()
-            }
-            false
+        val docUri = DocumentsContract.buildDocumentUri(
+            "com.android.externalstorage.documents",
+            "primary:Download"
+        )
+        val docIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(docUri, DocumentsContract.Document.MIME_TYPE_DIR)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
+        runOnUiThread {
+            try {
+                // 1. Intent resmi DownloadManager
+                startActivity(dmIntent)
+            } catch (_: Exception) {
+                try {
+                    // 2. Fallback DocumentsUI langsung ke folder Download
+                    startActivity(docIntent)
+                } catch (_: Exception) {
+                    Toast.makeText(
+                        this,
+                        "Buka aplikasi File/Berkas → folder Download",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+        return true
     }
 
     inner class KirimNativeBridge {
@@ -1141,13 +1278,14 @@ class MainActivity : AppCompatActivity() {
                 )
                 var installed = false
                 if (openInstaller) {
-                    // FileProvider URI paling kompatibel dengan Android Package Installer di semua versi
+                    val dir = File(cacheDir, "kirim_apk")
+                    if (!dir.exists()) dir.mkdirs()
+                    val apkCopy = File(dir, sanitizeName(pending.fileName))
+                    pending.file.copyTo(apkCopy, overwrite = true)
                     val providerUri = FileProvider.getUriForFile(
                         this@MainActivity,
                         "$packageName.fileprovider",
-                        File(cacheDir, "kirim_apk/\${sanitizeName(pending.fileName)}").also { dst ->
-                            pending.file.copyTo(dst, overwrite = true)
-                        }
+                        apkCopy
                     )
                     installed = launchApkInstaller(providerUri)
                 }
@@ -1213,7 +1351,13 @@ class MainActivity : AppCompatActivity() {
                     setDataAndType(uri, mime)
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
-                startActivity(intent)
+                runOnUiThread {
+                    try {
+                        startActivity(intent)
+                    } catch (_: Exception) {
+                        openDownloadsFolder()
+                    }
+                }
                 true
             } catch (_: Exception) {
                 openDownloadsFolder()
@@ -1240,6 +1384,7 @@ class MainActivity : AppCompatActivity() {
             return JSONObject()
                 .put("sdk", Build.VERSION.SDK_INT)
                 .put("version", "4.0")
+                .put("origin", APP_URL)
                 .put("downloadsPath", "Penyimpanan Internal / Download")
                 .put("canInstall", canInstallPackages())
                 .toString()
@@ -1258,6 +1403,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -1267,6 +1413,14 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android 35 SDK & Build Tools
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -1281,6 +1435,7 @@ jobs:
         with:
           name: KirimFile-v4-APK
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
 `;
 
 const README_ID = `# Kirim File PC ↔ HP — Proyek APK Android v4
@@ -1318,6 +1473,9 @@ export async function generateAndroidApkProjectZip(
     { path: 'gradle.properties', data: GRADLE_PROPERTIES },
     { path: 'app/build.gradle.kts', data: APP_BUILD_GRADLE_KTS },
     { path: 'app/src/main/AndroidManifest.xml', data: ANDROID_MANIFEST_XML },
+    { path: 'app/src/main/res/drawable/ic_launcher_background.xml', data: IC_LAUNCHER_BG_XML },
+    { path: 'app/src/main/res/drawable/ic_launcher_foreground.xml', data: IC_LAUNCHER_FG_XML },
+    { path: 'app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml', data: IC_LAUNCHER_ADAPTIVE_XML },
     { path: 'app/src/main/res/xml/file_paths.xml', data: FILE_PATHS_XML },
     { path: 'app/src/main/res/values/strings.xml', data: STRINGS_XML },
     { path: 'app/src/main/res/values/themes.xml', data: THEMES_XML },
@@ -1327,19 +1485,28 @@ export async function generateAndroidApkProjectZip(
     { path: 'README-BUILD-APK.md', data: README_ID },
   ];
 
-  // Include generated PNG launcher icons so APK builds with a sharp icon right out of the box
+  // Include generated PNG launcher icons so APK builds with a sharp icon right out of the box (including Android < 8)
   try {
     const iconResp = await fetch('/pwa-192x192.png');
     if (iconResp.ok) {
       const iconBytes = new Uint8Array(await iconResp.arrayBuffer());
-      entries.push({ path: 'app/src/main/res/mipmap-xxxhdpi/ic_launcher.png', data: iconBytes });
-      entries.push({ path: 'app/src/main/res/mipmap-xxhdpi/ic_launcher.png', data: iconBytes });
-      entries.push({ path: 'app/src/main/res/mipmap-xhdpi/ic_launcher.png', data: iconBytes });
-      entries.push({ path: 'app/src/main/res/mipmap-hdpi/ic_launcher.png', data: iconBytes });
-      entries.push({ path: 'app/src/main/res/mipmap-mdpi/ic_launcher.png', data: iconBytes });
+      // Verify PNG magic signature before bundling
+      if (
+        iconBytes.length > 8 &&
+        iconBytes[0] === 0x89 &&
+        iconBytes[1] === 0x50 &&
+        iconBytes[2] === 0x4e &&
+        iconBytes[3] === 0x47
+      ) {
+        entries.push({ path: 'app/src/main/res/mipmap-xxxhdpi/ic_launcher.png', data: iconBytes });
+        entries.push({ path: 'app/src/main/res/mipmap-xxhdpi/ic_launcher.png', data: iconBytes });
+        entries.push({ path: 'app/src/main/res/mipmap-xhdpi/ic_launcher.png', data: iconBytes });
+        entries.push({ path: 'app/src/main/res/mipmap-hdpi/ic_launcher.png', data: iconBytes });
+        entries.push({ path: 'app/src/main/res/mipmap-mdpi/ic_launcher.png', data: iconBytes });
+      }
     }
   } catch {
-    // ignore if offline during icon fetch
+    // adaptive vector icon above guarantees Gradle compilation still succeeds
   }
 
   return buildZipBlob(entries);
