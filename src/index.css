@@ -10,6 +10,8 @@
   html {
     font-family: var(--font-sans);
     -webkit-tap-highlight-color: transparent;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
   button,
@@ -39,7 +41,7 @@
 }
 
 .kf-bar-fill {
-  background: linear-gradient(90deg, #0284c7, #4f46e5, #0284c7);
+  background: linear-gradient(90deg, #0284c7, #38bdf8, #0284c7);
   background-size: 200% 100%;
   animation: kf-shimmer 1.6s linear infinite;
 }

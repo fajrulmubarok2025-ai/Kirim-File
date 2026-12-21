@@ -23,6 +23,8 @@ import {
   Moon,
   Music,
   Package,
+  QrCode,
+  RefreshCw,
   Search,
   Send,
   Settings,
@@ -91,9 +93,12 @@ import { FileLocationModal } from './components/FileLocationModal';
 import { OfflineBanner, PWAInstallButton } from './components/PWAInstallButton';
 import { ApkCenterView } from './components/ApkCenterView';
 import { SettingsView } from './components/SettingsView';
+import { QrPairModal } from './components/QrPairModal';
+import { usePWAInstall } from './hooks/usePWAInstall';
 
 type TabId = 'sync' | 'apk' | 'settings';
-type FilterMode = 'all' | 'file' | 'text';
+type FilterMode = 'all' | 'file' | 'image' | 'apk' | 'text';
+type ComposerTab = 'file' | 'text';
 
 const ICE_CONFIG: RTCConfiguration = {
   iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
@@ -261,7 +266,15 @@ export default function App() {
   const [unblurredSet, setUnblurredSet] = useState<Set<string>>(new Set());
   const [locModalId, setLocModalId] = useState<string | null>(null);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
+  const [showQrModal, setShowQrModal] = useState(false);
+  const [lightbox, setLightbox] = useState<{ url: string; name: string } | null>(null);
+  const [composerTab, setComposerTab] = useState<ComposerTab>('file');
+  const [activeDevices, setActiveDevices] = useState<string[]>([]);
+  const [refreshing, setRefreshing] = useState(false);
+  const [roomCopied, setRoomCopied] = useState(false);
   const [sysDark, setSysDark] = useState(getSystemDark);
+  const { isInstallable, isInstalled, isIOS } = usePWAInstall();
+  const dragDepthRef = useRef(0);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
@@ -290,6 +303,18 @@ export default function App() {
   const updateConfig = useCallback((next: SyncConfig) => {
     setCfg(next);
     lsSet('kf2', JSON.stringify(next));
+  }, []);
+
+  const quickUpdateConfig = useCallback((patch: Partial<SyncConfig>) => {
+    if (patch.blurTxt !== undefined) {
+      setBlurredSet(new Set());
+      setUnblurredSet(new Set());
+    }
+    setCfg((prev) => {
+      const next = { ...prev, ...patch };
+      lsSet('kf2', JSON.stringify(next));
+      return next;
+    });
   }, []);
 
   // Theme management (Tailwind v4 `.dark` class)
@@ -941,9 +966,17 @@ export default function App() {
     filesRef.current = {};
 
     const myName = (c.name || getDefaultDeviceName()).trim() || getDefaultDeviceName();
-    api(`/devices/${devIdRef.current}`, 'PUT', { name: myName, ts: Date.now() }).catch(
-      () => undefined
-    );
+    api(`/devices/${devIdRef.current}`, 'PUT', { name: myName, ts: Date.now() })
+      .then(() => api<Record<string, { name?: string; ts?: number }> | null>('/devices'))
+      .then((devs) => {
+        if (!devs) return;
+        const lim = Date.now() - 10 * 60 * 1000;
+        const names = Object.values(devs)
+          .filter((d) => d && (d.ts || 0) > lim)
+          .map((d) => (d.name || 'Perangkat').trim());
+        setActiveDevices(Array.from(new Set(names)));
+      })
+      .catch(() => undefined);
 
     const es = new EventSource(`${getBaseUrl()}/files.json`);
     esRef.current = es;
@@ -1052,9 +1085,17 @@ export default function App() {
     const ping = window.setInterval(() => {
       const myName =
         (cfgRef.current.name || getDefaultDeviceName()).trim() || getDefaultDeviceName();
-      api(`/devices/${devIdRef.current}`, 'PUT', { name: myName, ts: Date.now() }).catch(
-        () => undefined
-      );
+      api(`/devices/${devIdRef.current}`, 'PUT', { name: myName, ts: Date.now() })
+        .then(() => api<Record<string, { name?: string; ts?: number }> | null>('/devices'))
+        .then((devs) => {
+          if (!devs) return;
+          const lim = Date.now() - 10 * 60 * 1000;
+          const names = Object.values(devs)
+            .filter((d) => d && (d.ts || 0) > lim)
+            .map((d) => (d.name || 'Perangkat').trim());
+          setActiveDevices(Array.from(new Set(names)));
+        })
+        .catch(() => undefined);
     }, 240000);
 
     const sweep = window.setInterval(sweepExpired, 3600000);
@@ -1322,13 +1363,45 @@ export default function App() {
       } else if (e.key === 'Escape') {
         setLocModalId(null);
         setConfirmState(null);
+        setShowQrModal(false);
+        setLightbox(null);
       }
+    };
+    const onWinDragEnter = (e: DragEvent) => {
+      if (!e.dataTransfer?.types?.includes('Files')) return;
+      e.preventDefault();
+      dragDepthRef.current++;
+      setDragging(true);
+    };
+    const onWinDragOver = (e: DragEvent) => {
+      if (!e.dataTransfer?.types?.includes('Files')) return;
+      e.preventDefault();
+    };
+    const onWinDragLeave = (e: DragEvent) => {
+      if (!e.dataTransfer?.types?.includes('Files')) return;
+      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+      if (dragDepthRef.current === 0) setDragging(false);
+    };
+    const onWinDrop = (e: DragEvent) => {
+      if (!e.dataTransfer?.files?.length) return;
+      e.preventDefault();
+      dragDepthRef.current = 0;
+      setDragging(false);
+      enqueueFiles(Array.from(e.dataTransfer.files));
     };
     document.addEventListener('paste', onPaste);
     document.addEventListener('keydown', onKeyDown);
+    window.addEventListener('dragenter', onWinDragEnter);
+    window.addEventListener('dragover', onWinDragOver);
+    window.addEventListener('dragleave', onWinDragLeave);
+    window.addEventListener('drop', onWinDrop);
     return () => {
       document.removeEventListener('paste', onPaste);
       document.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('dragenter', onWinDragEnter);
+      window.removeEventListener('dragover', onWinDragOver);
+      window.removeEventListener('dragleave', onWinDragLeave);
+      window.removeEventListener('drop', onWinDrop);
     };
   }, [enqueueFiles]);
 
@@ -1439,8 +1512,12 @@ export default function App() {
       const raw = files[id];
       const meta = resolveMetaSync(id, raw);
       const isTxt = raw.kind === 'text';
+      const isImg = !isTxt && meta.ok && /^image\//.test(meta.type || '');
+      const isApkItem = !isTxt && isApkFile(meta);
       if (!isTxt && meta.ok) bytes += meta.size || 0;
       if (filterMode === 'file' && isTxt) continue;
+      if (filterMode === 'image' && !isImg) continue;
+      if (filterMode === 'apk' && !isApkItem) continue;
       if (filterMode === 'text' && !isTxt) continue;
       if (q) {
         const hay = [raw.from || '', isTxt ? (meta.ok ? meta.text : '') : meta.ok ? meta.name : '']
@@ -1452,6 +1529,46 @@ export default function App() {
     }
     return { visibleItems: list, allCount: allIds.length, totalBytes: bytes };
   }, [files, filterMode, metaVersion, resolveMetaSync, searchQuery]);
+
+  const handleManualRefresh = async () => {
+    setRefreshing(true);
+    try {
+      const [data, devs] = await Promise.all([
+        api<Record<string, RawSyncItem> | null>('/files'),
+        api<Record<string, { name?: string; ts?: number }> | null>('/devices').catch(() => null),
+      ]);
+      const next = data || {};
+      filesRef.current = next;
+      setFiles(next);
+      handleNewFiles(next, false);
+      if (devs) {
+        const lim = Date.now() - 10 * 60 * 1000;
+        const names = Object.values(devs)
+          .filter((d) => d && (d.ts || 0) > lim)
+          .map((d) => (d.name || 'Perangkat').trim());
+        setActiveDevices(Array.from(new Set(names)));
+      }
+      setStatusText('Tersinkron');
+      setStatusKind('on');
+      toast('Daftar diperbarui');
+    } catch (err) {
+      if ((err as Error).message === 'RULES') handleRulesError();
+      else toast(`Gagal memuat ulang: ${(err as Error).message}`);
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const handleCopyRoomInline = async () => {
+    const ok = await copyTextToClipboard(cfg.room);
+    if (ok) {
+      setRoomCopied(true);
+      toast('Kode ruang disalin');
+      setTimeout(() => setRoomCopied(false), 1500);
+    } else {
+      toast('Gagal menyalin kode ruang');
+    }
+  };
 
   const handleSaveSettings = (next: SyncConfig) => {
     metaCacheRef.current.clear();
@@ -1501,94 +1618,129 @@ export default function App() {
     );
   };
 
+  const showInstallInHeader = !isInstalled && (isInstallable || isIOS);
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 transition-colors">
-      {/* Compact single-row sticky top header */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 dark:border-slate-800 bg-white/85 dark:bg-slate-950/85 backdrop-blur-md">
-        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4">
+      {/* Full-window drag-and-drop overlay */}
+      {dragging && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-sky-600/15 dark:bg-sky-500/20 backdrop-blur-xs pointer-events-none p-6">
+          <div className="rounded-3xl border-2 border-dashed border-sky-600 dark:border-sky-400 bg-white/95 dark:bg-slate-900/95 px-10 py-8 text-center shadow-2xl">
+            <Upload className="mx-auto h-10 w-10 text-sky-600 dark:text-sky-400 mb-3" />
+            <div className="text-lg font-semibold text-slate-900 dark:text-white">
+              Lepas file untuk langsung mengirim
+            </div>
+            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+              File &gt; {formatBytes(MAX_SERVER_FILE_SIZE)} otomatis memakai transfer P2P.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Clean 3-zone top bar */}
+      <header className="sticky top-0 z-30 border-b border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-950/90 backdrop-blur-md">
+        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-8 px-4">
+          {/* Zone 1: Brand */}
           <button
             type="button"
             onClick={() => setTab('sync')}
-            className="flex items-center gap-2.5 text-left whitespace-nowrap shrink-0"
+            className="text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0"
           >
-            <img src="/icon.svg" alt="" className="h-7 w-7 rounded-lg shrink-0" />
-            <span className="text-base font-bold tracking-tight text-slate-900 dark:text-white">
-              Kirim File
-            </span>
+            Kirim File
           </button>
 
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
-            <button
-              type="button"
-              onClick={() => setTab('sync')}
-              className={`py-1 whitespace-nowrap shrink-0 border-b-2 transition-colors ${
-                tab === 'sync'
-                  ? 'border-sky-600 text-slate-900 dark:text-white dark:border-sky-400'
-                  : 'border-transparent text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-              }`}
-            >
-              Kirim &amp; Daftar
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('apk')}
-              className={`py-1 whitespace-nowrap shrink-0 border-b-2 transition-colors ${
-                tab === 'apk'
-                  ? 'border-sky-600 text-slate-900 dark:text-white dark:border-sky-400'
-                  : 'border-transparent text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-              }`}
-            >
-              APK &amp; PC
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab('settings')}
-              className={`py-1 whitespace-nowrap shrink-0 border-b-2 transition-colors ${
-                tab === 'settings'
-                  ? 'border-sky-600 text-slate-900 dark:text-white dark:border-sky-400'
-                  : 'border-transparent text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-              }`}
-            >
-              Pengaturan
-            </button>
+          {/* Zone 2: Primary nav */}
+          <nav className="hidden md:flex items-center gap-7 text-sm font-medium">
+            {(
+              [
+                { id: 'sync', label: 'Kirim' },
+                { id: 'apk', label: 'APK & PC' },
+                { id: 'settings', label: 'Pengaturan' },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={`py-1.5 whitespace-nowrap shrink-0 border-b-2 transition-colors ${
+                  tab === item.id
+                    ? 'border-sky-600 text-slate-900 dark:text-white dark:border-sky-400'
+                    : 'border-transparent text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
           </nav>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={toggleTheme}
-              aria-label={isDark ? 'Mode terang' : 'Mode gelap'}
-              className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-900 transition"
-            >
-              {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-            </button>
-            <PWAInstallButton compact />
+          {/* Zone 3: Single primary action */}
+          <div className="flex items-center shrink-0">
+            {showInstallInHeader ? (
+              <PWAInstallButton compact />
+            ) : (
+              <button
+                type="button"
+                onClick={toggleTheme}
+                aria-label={isDark ? 'Mode terang' : 'Mode gelap'}
+                className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-900 transition"
+              >
+                {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              </button>
+            )}
           </div>
         </div>
       </header>
 
       <main className="mx-auto max-w-6xl px-4 py-5 pb-24 md:pb-10">
-        {/* Quiet live sync meta bar */}
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="font-semibold text-slate-700 dark:text-slate-300">{cfg.name}</span>
+        {/* Quiet live room & device strip */}
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs text-slate-500 dark:text-slate-400">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+            <span className="font-semibold text-slate-800 dark:text-slate-200">{cfg.name}</span>
             <span aria-hidden="true">·</span>
-            <span className="font-mono">{cfg.room.slice(0, 6)}…{cfg.room.slice(-4)}</span>
+            <button
+              type="button"
+              onClick={handleCopyRoomInline}
+              title="Salin kode ruang"
+              className="inline-flex items-center gap-1 font-mono text-slate-600 dark:text-slate-300 hover:text-sky-600 dark:hover:text-sky-400 transition"
+            >
+              <span>
+                {cfg.room.slice(0, 6)}…{cfg.room.slice(-4)}
+              </span>
+              {roomCopied ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+            </button>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={() => setShowQrModal(true)}
+              className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-300 hover:text-sky-600 dark:hover:text-sky-400 transition whitespace-nowrap"
+            >
+              <QrCode className="h-3.5 w-3.5" />
+              <span>QR</span>
+            </button>
+            {activeDevices.length > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="tabular-nums">
+                  {activeDevices.length} aktif ({activeDevices.slice(0, 3).join(', ')})
+                </span>
+              </>
+            )}
             {cfg.pass && (
               <>
                 <span aria-hidden="true">·</span>
                 <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-medium">
                   <Lock className="h-3 w-3" />
-                  Terenkripsi AES-GCM
+                  Terenkripsi
                 </span>
               </>
             )}
           </div>
+
           <button
             type="button"
             onClick={connect}
             title="Ketuk untuk menyambung ulang"
-            className={`inline-flex items-center gap-1.5 font-medium transition hover:opacity-80 ${
+            className={`inline-flex items-center gap-1.5 font-medium transition hover:opacity-80 whitespace-nowrap ${
               statusKind === 'on'
                 ? 'text-emerald-700 dark:text-emerald-400'
                 : statusKind === 'off'
@@ -1602,7 +1754,7 @@ export default function App() {
                   ? 'bg-emerald-500'
                   : statusKind === 'off'
                     ? 'bg-red-500'
-                    : 'bg-amber-500 animate-pulse'
+                    : 'bg-amber-500'
               }`}
             />
             <span>{statusText}</span>
@@ -1628,120 +1780,129 @@ export default function App() {
 
         {tab === 'sync' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-            {/* Left column: Send composer */}
-            <section className="lg:col-span-5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+            {/* Left column: Compact composer */}
+            <section className="lg:col-span-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-4">
+              {/* Mobile segmented switcher so inbox stays visible quickly */}
+              <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 dark:bg-slate-950 p-1 lg:hidden">
+                <button
+                  type="button"
+                  onClick={() => setComposerTab('file')}
+                  className={`rounded-lg py-2 text-xs font-semibold transition min-h-[38px] ${
+                    composerTab === 'file'
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Kirim File
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setComposerTab('text')}
+                  className={`rounded-lg py-2 text-xs font-semibold transition min-h-[38px] ${
+                    composerTab === 'text'
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Kirim Teks
+                </button>
+              </div>
+
+              {/* File composer */}
+              <div className={`space-y-3 ${composerTab === 'text' ? 'hidden lg:block' : ''}`}>
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => fileInputRef.current?.click()}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      fileInputRef.current?.click();
+                    }
+                  }}
+                  className="flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/50 px-4 py-6 text-center cursor-pointer transition hover:border-sky-400 dark:hover:border-sky-500"
+                >
+                  <Upload className="h-6 w-6 text-sky-600 dark:text-sky-400 mb-2" />
+                  <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Pilih atau seret file
+                  </span>
+                  <span className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                    Maks. {formatBytes(MAX_SERVER_FILE_SIZE)} · Ctrl+V gambar di PC
+                  </span>
+                </div>
+
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    enqueueFiles(Array.from(e.target.files || []));
+                    e.target.value = '';
+                  }}
+                />
+                <input
+                  ref={folderInputRef}
+                  type="file"
+                  className="hidden"
+                  {...({ webkitdirectory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+                  onChange={(e) => {
+                    enqueueFiles(Array.from(e.target.files || []), true);
+                    e.target.value = '';
+                  }}
+                />
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => folderInputRef.current?.click()}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition min-h-[42px] whitespace-nowrap"
+                  >
+                    <FolderUp className="h-4 w-4 shrink-0" />
+                    <span>Folder</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleClipboardSend}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition min-h-[42px] whitespace-nowrap"
+                  >
+                    <Clipboard className="h-4 w-4 shrink-0" />
+                    <span>Clipboard</span>
+                  </button>
+                </div>
+
+                {/* Compact send options */}
+                <div className="grid grid-cols-3 gap-1.5 pt-1">
+                  {(
+                    [
+                      { key: 'cmp', label: 'Kompres', active: cfg.cmp },
+                      { key: 'zip', label: 'ZIP', active: cfg.zip },
+                      { key: 'p2p', label: 'P2P', active: cfg.p2p },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      aria-pressed={opt.active}
+                      onClick={() => quickUpdateConfig({ [opt.key]: !opt.active })}
+                      className={`rounded-xl border px-2.5 py-2 text-xs font-semibold transition min-h-[38px] whitespace-nowrap ${
+                        opt.active
+                          ? 'border-sky-600 bg-sky-50 text-sky-700 dark:border-sky-500 dark:bg-sky-950/60 dark:text-sky-300'
+                          : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Text composer */}
               <div
-                role="button"
-                tabIndex={0}
-                onClick={() => fileInputRef.current?.click()}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    fileInputRef.current?.click();
-                  }
-                }}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setDragging(true);
-                }}
-                onDragLeave={() => setDragging(false)}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setDragging(false);
-                  enqueueFiles(Array.from(e.dataTransfer.files || []));
-                }}
-                className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed px-4 py-7 text-center cursor-pointer transition ${
-                  dragging
-                    ? 'border-sky-500 bg-sky-50/70 dark:bg-sky-950/30 text-sky-700 dark:text-sky-300'
-                    : 'border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/50 hover:border-sky-400 dark:hover:border-sky-600'
+                className={`border-t border-slate-200 dark:border-slate-800 pt-4 ${
+                  composerTab === 'file' ? 'hidden lg:block' : 'border-t-0 pt-0 lg:border-t lg:pt-4'
                 }`}
               >
-                <Upload className="h-6 w-6 text-sky-600 dark:text-sky-400 mb-2" />
-                <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Ketuk atau seret file ke sini
-                </span>
-                <span className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  PC: tempel (Ctrl+V) gambar · Maks. {formatBytes(MAX_SERVER_FILE_SIZE)}/file server
-                </span>
-              </div>
-
-              <input
-                ref={fileInputRef}
-                type="file"
-                multiple
-                className="hidden"
-                onChange={(e) => {
-                  enqueueFiles(Array.from(e.target.files || []));
-                  e.target.value = '';
-                }}
-              />
-              <input
-                ref={folderInputRef}
-                type="file"
-                className="hidden"
-                {...({ webkitdirectory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
-                onChange={(e) => {
-                  enqueueFiles(Array.from(e.target.files || []), true);
-                  e.target.value = '';
-                }}
-              />
-
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => folderInputRef.current?.click()}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2.5 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition min-h-[44px]"
-                >
-                  <FolderUp className="h-4 w-4 shrink-0" />
-                  <span>Kirim Folder</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleClipboardSend}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2.5 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition min-h-[44px]"
-                >
-                  <Clipboard className="h-4 w-4 shrink-0" />
-                  <span>Clipboard</span>
-                </button>
-              </div>
-
-              <div className="space-y-2.5 border-t border-slate-200 dark:border-slate-800 pt-3.5 text-sm">
-                <label className="flex items-center gap-2.5 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={cfg.cmp}
-                    onChange={(e) => updateConfig({ ...cfg, cmp: e.target.checked })}
-                    className="h-4 w-4 rounded accent-sky-600 shrink-0"
-                  />
-                  <span className="text-slate-700 dark:text-slate-300">
-                    Kompres foto otomatis (maks. 1600px JPEG)
-                  </span>
-                </label>
-                <label className="flex items-center gap-2.5 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={cfg.zip}
-                    onChange={(e) => updateConfig({ ...cfg, zip: e.target.checked })}
-                    className="h-4 w-4 rounded accent-sky-600 shrink-0"
-                  />
-                  <span className="text-slate-700 dark:text-slate-300">
-                    Gabungkan banyak file jadi satu ZIP
-                  </span>
-                </label>
-                <label className="flex items-center gap-2.5 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={cfg.p2p}
-                    onChange={(e) => updateConfig({ ...cfg, p2p: e.target.checked })}
-                    className="h-4 w-4 rounded accent-sky-600 shrink-0"
-                  />
-                  <span className="text-slate-700 dark:text-slate-300">
-                    Kirim langsung P2P (tanpa batas ukuran)
-                  </span>
-                </label>
-              </div>
-
-              <div className="border-t border-slate-200 dark:border-slate-800 pt-3.5">
                 <textarea
                   value={textInput}
                   onChange={(e) => setTextInput(e.target.value)}
@@ -1751,76 +1912,98 @@ export default function App() {
                       sendText();
                     }
                   }}
-                  placeholder="Atau ketik / tempel teks, catatan, atau link di sini…"
+                  placeholder="Tulis teks, catatan, atau tempel tautan…"
                   rows={3}
                   className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 resize-y"
                 />
-                <div className="mt-2 flex items-center justify-between gap-2">
-                  <span className="text-xs text-slate-500 dark:text-slate-400">
-                    Ctrl+Enter kirim · / cari
+                <div className="mt-2.5 flex items-center justify-between gap-2">
+                  <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                    {textInput.length > 0 ? `${textInput.length} karakter` : 'Ctrl+Enter kirim'}
                   </span>
                   <button
                     type="button"
                     disabled={sendingText || !textInput.trim()}
                     onClick={() => sendText()}
-                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 py-2 text-sm font-semibold text-white hover:bg-sky-700 disabled:opacity-50 transition min-h-[42px]"
+                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-700 disabled:opacity-45 transition min-h-[40px] whitespace-nowrap"
                   >
-                    <Send className="h-4 w-4" />
+                    <Send className="h-3.5 w-3.5" />
                     <span>Kirim Teks</span>
                   </button>
                 </div>
               </div>
             </section>
 
-            {/* Right column: Synced list */}
-            <section className="lg:col-span-7 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5">
+            {/* Right column: Spacious synced inbox */}
+            <section className="lg:col-span-8 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
+                <div className="min-w-0">
                   <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                    Daftar di Ruang Ini
+                    Daftar Kiriman
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                     {allCount
-                      ? `${allCount} item${totalBytes > 0 ? ` · ${formatBytes(totalBytes)}` : ''}`
-                      : 'Siap menerima file & teks otomatis'}
+                      ? `${allCount} item${totalBytes > 0 ? ` · ${formatBytes(totalBytes)}` : ''} · otomatis kedaluwarsa ${TTL_HOURS} jam`
+                      : 'Sinkron real-time dengan PC & HP di ruang ini'}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={deleteAllItems}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition min-h-[38px]"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  <span>Hapus semua</span>
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleManualRefresh}
+                    disabled={refreshing}
+                    aria-label="Muat ulang daftar"
+                    title="Muat ulang daftar"
+                    className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition"
+                  >
+                    <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
+                  </button>
+                  {allCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={deleteAllItems}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition min-h-[40px] whitespace-nowrap"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>Hapus semua</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
               {allCount > 0 && (
-                <div className="mt-4 flex flex-wrap items-center gap-2">
-                  <div className="relative flex-1 min-w-[180px]">
+                <div className="mt-4 flex flex-col sm:flex-row sm:items-center gap-2">
+                  <div className="relative flex-1 min-w-0">
                     <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
                     <input
                       ref={searchInputRef}
                       type="text"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Cari nama file, teks, atau pengirim…"
+                      placeholder="Cari file, teks, atau pengirim…"
                       className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pl-9 pr-3 py-2 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
                     />
                   </div>
-                  <div className="flex items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-950 p-1 border border-slate-200 dark:border-slate-800">
-                    {(['all', 'file', 'text'] as FilterMode[]).map((mode) => (
+                  <div className="flex items-center gap-1 overflow-x-auto rounded-xl bg-slate-100 dark:bg-slate-950 p-1 shrink-0">
+                    {(
+                      [
+                        { id: 'all', label: 'Semua' },
+                        { id: 'file', label: 'File' },
+                        { id: 'image', label: 'Foto' },
+                        { id: 'apk', label: 'APK' },
+                        { id: 'text', label: 'Teks' },
+                      ] as const
+                    ).map((mode) => (
                       <button
-                        key={mode}
+                        key={mode.id}
                         type="button"
-                        onClick={() => setFilterMode(mode)}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition min-h-[32px] whitespace-nowrap ${
-                          filterMode === mode
+                        onClick={() => setFilterMode(mode.id)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition min-h-[34px] whitespace-nowrap shrink-0 ${
+                          filterMode === mode.id
                             ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
                             : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                         }`}
                       >
-                        {mode === 'all' ? 'Semua' : mode === 'file' ? 'File' : 'Teks'}
+                        {mode.label}
                       </button>
                     ))}
                   </div>
@@ -1829,12 +2012,12 @@ export default function App() {
 
               {/* Active / failed uploads */}
               {uploadTasks.length > 0 && (
-                <div className="mt-4 divide-y divide-slate-200 dark:divide-slate-800">
+                <div className="mt-4 divide-y divide-slate-200 dark:divide-slate-800 border-b border-slate-200 dark:border-slate-800 pb-2">
                   {uploadTasks.map((task) => (
-                    <div key={task.id} className="py-3.5 first:pt-1">
+                    <div key={task.id} className="py-3 first:pt-1">
                       <div className="flex items-start gap-3">
-                        <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400 shrink-0">
-                          <Upload className="h-5 w-5" />
+                        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400 shrink-0">
+                          <Upload className="h-4 w-4" />
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 break-all">
@@ -1844,7 +2027,7 @@ export default function App() {
                             {formatBytes(task.size)} · {task.statusText}
                           </div>
                           {!task.failed && (
-                            <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
                               <div
                                 className="h-full rounded-full kf-bar-fill transition-[width] duration-200"
                                 style={{ width: `${task.progress}%` }}
@@ -1891,24 +2074,24 @@ export default function App() {
 
               {/* Empty state */}
               {allCount === 0 && uploadTasks.length === 0 && (
-                <div className="py-12 text-center">
-                  <ArrowLeftRight className="mx-auto h-8 w-8 text-slate-300 dark:text-slate-700 mb-3" />
-                  <p className="text-sm font-medium text-slate-600 dark:text-slate-400">
-                    Belum ada kiriman di ruang ini
+                <div className="py-16 text-center">
+                  <ArrowLeftRight className="mx-auto h-7 w-7 text-slate-300 dark:text-slate-700 mb-3" />
+                  <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                    Ruang masih kosong
                   </p>
-                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-500">
-                    File atau teks dari komputer (HTML) maupun HP akan muncul di sini secara otomatis.
+                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                    Kirim file, foto, APK, atau teks dari komputer atau HP — akan langsung tampil di sini.
                   </p>
                 </div>
               )}
 
               {allCount > 0 && visibleItems.length === 0 && (
-                <div className="py-10 text-center text-sm text-slate-500 dark:text-slate-400">
+                <div className="py-12 text-center text-sm text-slate-500 dark:text-slate-400">
                   Tidak ada kiriman yang cocok dengan pencarian atau filter.
                 </div>
               )}
 
-              {/* Item list */}
+              {/* Clean item list */}
               {visibleItems.length > 0 && (
                 <div className="mt-3 divide-y divide-slate-200 dark:divide-slate-800">
                   {visibleItems.map(({ id, raw, meta }) => {
@@ -1927,19 +2110,31 @@ export default function App() {
                         <div className="flex items-start gap-3">
                           {renderItemIcon(isTxt, meta)}
                           <div className="min-w-0 flex-1">
-                            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 break-words leading-snug">
-                              {isTxt ? 'Teks / Catatan' : meta.ok ? meta.name : meta.msg}
-                            </h3>
-                            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                              {isMine ? 'Terkirim' : 'Diterima'} · {raw.from || 'Perangkat'}
-                              {!isTxt && meta.ok ? ` · ${formatBytes(meta.size)}` : ''} ·{' '}
-                              {new Date(raw.ts).toLocaleString('id-ID')}
-                            </p>
+                            {isTxt ? (
+                              <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                                <span className="font-semibold text-slate-800 dark:text-slate-200">
+                                  {raw.from || 'Perangkat'}
+                                </span>{' '}
+                                · {isMine ? 'Terkirim' : 'Diterima'} ·{' '}
+                                {new Date(raw.ts).toLocaleString('id-ID')}
+                              </p>
+                            ) : (
+                              <>
+                                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 break-words leading-snug">
+                                  {meta.ok ? meta.name : meta.msg}
+                                </h3>
+                                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                                  {isMine ? 'Terkirim' : 'Diterima'} · {raw.from || 'Perangkat'}
+                                  {meta.ok ? ` · ${formatBytes(meta.size)}` : ''} ·{' '}
+                                  {new Date(raw.ts).toLocaleString('id-ID')}
+                                </p>
+                              </>
+                            )}
 
                             {isTxt && (
                               <div
                                 onClick={blurred ? () => toggleBlur(id) : undefined}
-                                className={`mt-2.5 whitespace-pre-wrap break-words rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3 text-sm max-h-56 overflow-auto ${
+                                className={`mt-2 whitespace-pre-wrap break-words rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 px-3.5 py-2.5 text-sm leading-relaxed max-h-56 overflow-auto ${
                                   blurred ? 'blur-sm select-none cursor-pointer' : ''
                                 }`}
                               >
@@ -1949,7 +2144,7 @@ export default function App() {
 
                             {tr && (
                               <div className="mt-2.5">
-                                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                                <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
                                   <div
                                     className="h-full rounded-full kf-bar-fill transition-[width] duration-200"
                                     style={{ width: `${tr.progress}%` }}
@@ -1969,7 +2164,7 @@ export default function App() {
                             )}
 
                             {!tr && (
-                              <div className="mt-3 flex flex-wrap gap-2">
+                              <div className="mt-2.5 flex flex-wrap items-center gap-2">
                                 {isTxt && meta.ok && (
                                   <>
                                     <button
@@ -1992,18 +2187,6 @@ export default function App() {
                                       )}
                                       <span>{copiedId === id ? 'Disalin' : 'Salin'}</span>
                                     </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => toggleBlur(id)}
-                                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition min-h-[38px]"
-                                    >
-                                      {blurred ? (
-                                        <Eye className="h-3.5 w-3.5" />
-                                      ) : (
-                                        <EyeOff className="h-3.5 w-3.5" />
-                                      )}
-                                      <span>{blurred ? 'Buka teks' : 'Sensor'}</span>
-                                    </button>
                                     {isUrl && (
                                       <a
                                         href={meta.text.trim()}
@@ -2015,23 +2198,24 @@ export default function App() {
                                         <span>Buka link</span>
                                       </a>
                                     )}
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleBlur(id)}
+                                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition min-h-[38px]"
+                                    >
+                                      {blurred ? (
+                                        <Eye className="h-3.5 w-3.5" />
+                                      ) : (
+                                        <EyeOff className="h-3.5 w-3.5" />
+                                      )}
+                                      <span>{blurred ? 'Buka' : 'Sensor'}</span>
+                                    </button>
                                   </>
                                 )}
 
                                 {!isTxt && meta.ok && (
                                   <>
-                                    <button
-                                      type="button"
-                                      onClick={() => downloadOrPreview(id, false)}
-                                      className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-700 transition min-h-[38px]"
-                                    >
-                                      <Download className="h-3.5 w-3.5" />
-                                      <span>
-                                        {raw.kind === 'p2p' ? 'P2P · ' : ''}
-                                        {cfg.burn ? 'Unduh & Hapus' : 'Unduh'}
-                                      </span>
-                                    </button>
-                                    {isApk && (
+                                    {isApk ? (
                                       <button
                                         type="button"
                                         onClick={() => downloadOrPreview(id, false, 'install')}
@@ -2039,6 +2223,28 @@ export default function App() {
                                       >
                                         <Package className="h-3.5 w-3.5" />
                                         <span>Pasang APK</span>
+                                      </button>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => downloadOrPreview(id, false)}
+                                        className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-700 transition min-h-[38px]"
+                                      >
+                                        <Download className="h-3.5 w-3.5" />
+                                        <span>
+                                          {raw.kind === 'p2p' ? 'P2P · ' : ''}
+                                          {cfg.burn ? 'Unduh & Hapus' : 'Unduh'}
+                                        </span>
+                                      </button>
+                                    )}
+                                    {isApk && (
+                                      <button
+                                        type="button"
+                                        onClick={() => downloadOrPreview(id, false)}
+                                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition min-h-[38px]"
+                                      >
+                                        <Download className="h-3.5 w-3.5" />
+                                        <span>Unduh</span>
                                       </button>
                                     )}
                                     {dl && (
@@ -2067,10 +2273,11 @@ export default function App() {
                                 <button
                                   type="button"
                                   onClick={() => deleteItem(id)}
-                                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition min-h-[38px]"
+                                  aria-label="Hapus kiriman"
+                                  title="Hapus"
+                                  className="ml-auto inline-flex h-[38px] w-[38px] items-center justify-center rounded-xl text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40 dark:hover:text-red-400 transition"
                                 >
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                  <span>Hapus</span>
+                                  <Trash2 className="h-4 w-4" />
                                 </button>
                               </div>
                             )}
@@ -2078,12 +2285,18 @@ export default function App() {
                             {pv && (
                               <div className="mt-3 space-y-2">
                                 {pv.kind === 'image' && (
-                                  <img
-                                    src={pv.url}
-                                    alt={pv.name}
-                                    referrerPolicy="no-referrer"
-                                    className="max-h-80 rounded-xl border border-slate-200 dark:border-slate-800"
-                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => setLightbox({ url: pv.url, name: pv.name })}
+                                    className="block rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 cursor-zoom-in"
+                                  >
+                                    <img
+                                      src={pv.url}
+                                      alt={pv.name}
+                                      referrerPolicy="no-referrer"
+                                      className="max-h-72 object-contain"
+                                    />
+                                  </button>
                                 )}
                                 {pv.kind === 'video' && (
                                   <video
@@ -2124,51 +2337,6 @@ export default function App() {
                   })}
                 </div>
               )}
-
-              {/* Bottom preferences */}
-              <div className="mt-5 space-y-2.5 border-t border-slate-200 dark:border-slate-800 pt-4 text-sm">
-                <label className="flex items-center gap-2.5 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={cfg.auto}
-                    onChange={(e) => updateConfig({ ...cfg, auto: e.target.checked })}
-                    className="h-4 w-4 rounded accent-sky-600 shrink-0"
-                  />
-                  <span className="text-slate-700 dark:text-slate-300">
-                    Unduh otomatis file yang masuk dari perangkat lain
-                  </span>
-                </label>
-                <label className="flex items-center gap-2.5 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={cfg.burn}
-                    onChange={(e) => updateConfig({ ...cfg, burn: e.target.checked })}
-                    className="h-4 w-4 rounded accent-sky-600 shrink-0"
-                  />
-                  <span className="text-slate-700 dark:text-slate-300">
-                    Hapus file dari server otomatis setelah semua perangkat mengunduh
-                  </span>
-                </label>
-                <label className="flex items-center gap-2.5 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={cfg.blurTxt}
-                    onChange={(e) => {
-                      setBlurredSet(new Set());
-                      setUnblurredSet(new Set());
-                      updateConfig({ ...cfg, blurTxt: e.target.checked });
-                    }}
-                    className="h-4 w-4 rounded accent-sky-600 shrink-0"
-                  />
-                  <span className="text-slate-700 dark:text-slate-300">
-                    Sensor teks secara bawaan (ketuk teks untuk membuka)
-                  </span>
-                </label>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Item kedaluwarsa dihapus otomatis setelah {TTL_HOURS} jam. Untuk file lebih dari{' '}
-                  {formatBytes(MAX_SERVER_FILE_SIZE)}, gunakan transfer langsung P2P.
-                </p>
-              </div>
             </section>
           </div>
         )}
@@ -2179,22 +2347,23 @@ export default function App() {
           <SettingsView
             cfg={cfg}
             onSave={handleSaveSettings}
+            onQuickUpdate={quickUpdateConfig}
             onToast={toast}
             onError={setErrorMsg}
           />
         )}
       </main>
 
-      {/* Mobile bottom tab bar */}
+      {/* Mobile bottom navigation */}
       <nav
         aria-label="Navigasi utama"
         className="fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md md:hidden pb-safe"
       >
-        <div className="grid grid-cols-3 h-15">
+        <div className="grid grid-cols-3 h-16">
           <button
             type="button"
             onClick={() => setTab('sync')}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition ${
+            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-semibold transition ${
               tab === 'sync'
                 ? 'text-sky-600 dark:text-sky-400'
                 : 'text-slate-500 dark:text-slate-400'
@@ -2206,7 +2375,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setTab('apk')}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition ${
+            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-semibold transition ${
               tab === 'apk'
                 ? 'text-sky-600 dark:text-sky-400'
                 : 'text-slate-500 dark:text-slate-400'
@@ -2218,7 +2387,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setTab('settings')}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition ${
+            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-semibold transition ${
               tab === 'settings'
                 ? 'text-sky-600 dark:text-sky-400'
                 : 'text-slate-500 dark:text-slate-400'
@@ -2241,7 +2410,44 @@ export default function App() {
         </div>
       )}
 
+      {/* Image Lightbox */}
+      {lightbox && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={lightbox.name}
+          onClick={() => setLightbox(null)}
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-slate-950/90 p-4 backdrop-blur-sm"
+        >
+          <div className="mb-3 flex w-full max-w-4xl items-center justify-between gap-3 text-white">
+            <span className="truncate text-sm font-medium">{lightbox.name}</span>
+            <button
+              type="button"
+              onClick={() => setLightbox(null)}
+              aria-label="Tutup gambar"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 hover:bg-white/20 transition shrink-0"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+          <img
+            src={lightbox.url}
+            alt={lightbox.name}
+            referrerPolicy="no-referrer"
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[82vh] max-w-full rounded-xl object-contain"
+          />
+        </div>
+      )}
+
       <OfflineBanner />
+
+      <QrPairModal
+        open={showQrModal}
+        cfg={cfg}
+        onClose={() => setShowQrModal(false)}
+        onToast={toast}
+      />
 
       <FileLocationModal
         id={locModalId}
