@@ -696,8 +696,8 @@ android {
         applicationId = "id.kirimfile.sync"
         minSdk = 24
         targetSdk = 35
-        versionCode = 4
-        versionName = "4.0"
+        versionCode = 5
+        versionName = "4.1"
     }
 
     buildTypes {
@@ -905,7 +905,7 @@ class MainActivity : AppCompatActivity() {
 
     private companion object {
         const val APP_HOST = "appassets.androidplatform.net"
-        const val APP_URL = "https://$APP_HOST/assets/index.html"
+        const val APP_URL = "https://$APP_HOST/index.html"
     }
 
     private data class PendingSave(
@@ -956,7 +956,7 @@ class MainActivity : AppCompatActivity() {
         // WebViewAssetLoader menyajikan assets/ lewat origin HTTPS resmi
         // sehingga Web Crypto AES-GCM, IndexedDB, localStorage, SSE & kamera aktif penuh.
         assetLoader = WebViewAssetLoader.Builder()
-            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .addPathHandler("/", WebViewAssetLoader.AssetsPathHandler(this))
             .build()
 
         webView = WebView(this)
@@ -1021,7 +1021,10 @@ class MainActivity : AppCompatActivity() {
                 view: WebView,
                 request: WebResourceRequest
             ): WebResourceResponse? {
-                return assetLoader.shouldInterceptRequest(request.url)
+                if (request.url.host == APP_HOST) {
+                    return assetLoader.shouldInterceptRequest(request.url)
+                }
+                return null
             }
 
             override fun shouldOverrideUrlLoading(
