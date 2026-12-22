@@ -8,10 +8,12 @@ import {
   ArrowLeftRight,
   Check,
   Copy,
+  FolderOpen,
   Lock,
   Moon,
   QrCode,
   Settings,
+  Share2,
   Smartphone,
   Sun,
   Upload,
@@ -70,8 +72,11 @@ import {
 } from './lib/utils';
 import { ConfirmModal } from './components/ConfirmModal';
 import { FileLocationModal } from './components/FileLocationModal';
+import { DownloadsModal } from './components/DownloadsModal';
+import { QuickShareModal } from './components/QuickShareModal';
 import { OfflineBanner } from './components/PWAInstallButton';
 import { QrPairModal } from './components/QrPairModal';
+import { useOnlineStatus } from './hooks/usePWAInstall';
 import { ComposerPanel } from './components/ComposerPanel';
 import { FilterCounts, FilterMode, InboxPanel, VisibleSyncItem } from './components/InboxPanel';
 import { PreviewEntry } from './components/SyncItemRow';
@@ -84,6 +89,7 @@ const SettingsView = lazy(() =>
 );
 
 type TabId = 'sync' | 'apk' | 'settings';
+const TAB_ORDER: readonly TabId[] = ['sync', 'apk', 'settings'];
 
 const ICE_CONFIG: RTCConfiguration = {
   iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
@@ -195,10 +201,20 @@ interface ConfirmState {
 }
 
 export default function App() {
+  const isOnline = useOnlineStatus();
   const [tab, setTab] = useState<TabId>('sync');
+  const [tabDir, setTabDir] = useState<'left' | 'right'>('right');
   const [cfg, setCfg] = useState<SyncConfig>(loadInitialConfig);
   const cfgRef = useRef(cfg);
   cfgRef.current = cfg;
+
+  const switchTab = useCallback((next: TabId) => {
+    setTab((prev) => {
+      if (prev === next) return prev;
+      setTabDir(TAB_ORDER.indexOf(next) > TAB_ORDER.indexOf(prev) ? 'right' : 'left');
+      return next;
+    });
+  }, []);
 
   const devIdRef = useRef<string>('');
   if (!devIdRef.current) {
@@ -251,6 +267,8 @@ export default function App() {
   const [locModalId, setLocModalId] = useState<string | null>(null);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [showQrModal, setShowQrModal] = useState(false);
+  const [showDownloads, setShowDownloads] = useState(false);
+  const [showQuickShare, setShowQuickShare] = useState(false);
   const [lightbox, setLightbox] = useState<{ url: string; name: string } | null>(null);
   const [activeDevices, setActiveDevices] = useState<string[]>([]);
   const [refreshing, setRefreshing] = useState(false);
@@ -1355,6 +1373,8 @@ export default function App() {
         setLocModalId(null);
         setConfirmState(null);
         setShowQrModal(false);
+        setShowDownloads(false);
+        setShowQuickShare(false);
         setLightbox(null);
       }
     };
@@ -1641,13 +1661,13 @@ export default function App() {
         <div className="mx-auto flex h-12 md:h-14 max-w-6xl items-center justify-between gap-8 px-4">
           <button
             type="button"
-            onClick={() => setTab('sync')}
+            onClick={() => switchTab('sync')}
             className="text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0"
           >
             Kirim File
           </button>
 
-          <nav className="hidden md:flex items-center gap-7 text-sm font-medium">
+          <nav className="relative hidden md:grid grid-cols-3 w-72 text-sm font-medium">
             {(
               [
                 { id: 'sync', label: 'Kirim' },
@@ -1658,16 +1678,21 @@ export default function App() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setTab(item.id)}
-                className={`py-1.5 whitespace-nowrap shrink-0 border-b-2 transition-colors ${
+                onClick={() => switchTab(item.id)}
+                className={`py-1.5 text-center whitespace-nowrap shrink-0 transition-colors ${
                   tab === item.id
-                    ? 'border-sky-600 text-slate-900 dark:text-white dark:border-sky-400'
-                    : 'border-transparent text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                    ? 'text-slate-900 dark:text-white font-semibold'
+                    : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
                 }`}
               >
                 {item.label}
               </button>
             ))}
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute -bottom-[11px] left-0 h-0.5 w-1/3 rounded-full bg-sky-600 dark:bg-sky-400 kf-nav-spring"
+              style={{ transform: `translate3d(${Math.max(0, TAB_ORDER.indexOf(tab)) * 100}%, 0, 0)` }}
+            />
           </nav>
 
           <div className="flex items-center shrink-0">
@@ -1713,6 +1738,31 @@ export default function App() {
             >
               <QrCode className="h-3.5 w-3.5" />
               <span>QR</span>
+            </button>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={() => setShowDownloads(true)}
+              className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-300 hover:text-sky-600 dark:hover:text-sky-400 transition-colors whitespace-nowrap tabular-nums"
+            >
+              <FolderOpen className="h-3.5 w-3.5" />
+              <span>
+                File tersimpan
+                {Object.keys(dlMap).length > 0 ? ` (${Object.keys(dlMap).length})` : ''}
+              </span>
+            </button>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={() => setShowQuickShare(true)}
+              className={`inline-flex items-center gap-1 font-medium transition-colors whitespace-nowrap ${
+                !isOnline
+                  ? 'text-amber-700 dark:text-amber-400 font-semibold'
+                  : 'text-sky-700 dark:text-sky-400 hover:text-sky-800 dark:hover:text-sky-300'
+              }`}
+            >
+              <Share2 className="h-3.5 w-3.5" />
+              <span>Quick Share</span>
             </button>
             {activeDevices.length > 0 && (
               <>
@@ -1775,115 +1825,135 @@ export default function App() {
           </div>
         )}
 
-        {tab === 'sync' && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-            <ComposerPanel
-              cfg={cfg}
-              sendingText={sendingText}
-              onQuickUpdate={quickUpdateConfig}
-              onEnqueueFiles={enqueueFiles}
-              onSendText={sendText}
-              onClipboardSend={handleClipboardSend}
-              onToast={toast}
-            />
-            <InboxPanel
-              visibleItems={visibleItems}
-              counts={counts}
-              totalBytes={totalBytes}
-              searchQuery={searchQuery}
-              filterMode={filterMode}
-              refreshing={refreshing}
-              uploadTasks={uploadTasks}
-              myDevId={devIdRef.current}
-              burnEnabled={cfg.burn}
-              copiedId={copiedId}
-              dlMap={dlMap}
-              transfers={transfers}
-              previews={previews}
-              isBlurred={isBlurred}
-              searchInputRef={searchInputRef}
-              onSearchChange={setSearchQuery}
-              onFilterChange={setFilterMode}
-              onRefresh={handleManualRefresh}
-              onDeleteAll={deleteAllItems}
-              onRetryUpload={handleRetryUpload}
-              onDismissUpload={handleDismissUpload}
-              onDownload={downloadOrPreview}
-              onClosePreview={closePreview}
-              onOpenLocation={setLocModalId}
-              onOpenLightbox={handleOpenLightbox}
-              onDelete={deleteItem}
-              onToggleBlur={toggleBlur}
-              onCopied={handleCopied}
-              onToast={toast}
-            />
-          </div>
-        )}
-
-        {tab !== 'sync' && (
-          <Suspense
-            fallback={
-              <div className="py-16 text-center text-sm text-slate-500 dark:text-slate-400">
-                Memuat…
-              </div>
-            }
-          >
-            {tab === 'apk' && <ApkCenterView cfg={cfg} onToast={toast} />}
-            {tab === 'settings' && (
-              <SettingsView
+        <div
+          key={tab}
+          className={tabDir === 'right' ? 'kf-tab-enter-right' : 'kf-tab-enter-left'}
+        >
+          {tab === 'sync' && (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              <ComposerPanel
                 cfg={cfg}
-                onSave={handleSaveSettings}
+                sendingText={sendingText}
                 onQuickUpdate={quickUpdateConfig}
+                onEnqueueFiles={enqueueFiles}
+                onSendText={sendText}
+                onClipboardSend={handleClipboardSend}
+                onOpenQuickShare={() => setShowQuickShare(true)}
                 onToast={toast}
-                onError={setErrorMsg}
               />
-            )}
-          </Suspense>
-        )}
+              <InboxPanel
+                visibleItems={visibleItems}
+                counts={counts}
+                totalBytes={totalBytes}
+                searchQuery={searchQuery}
+                filterMode={filterMode}
+                refreshing={refreshing}
+                uploadTasks={uploadTasks}
+                myDevId={devIdRef.current}
+                burnEnabled={cfg.burn}
+                copiedId={copiedId}
+                dlMap={dlMap}
+                transfers={transfers}
+                previews={previews}
+                isBlurred={isBlurred}
+                searchInputRef={searchInputRef}
+                onSearchChange={setSearchQuery}
+                onFilterChange={setFilterMode}
+                onRefresh={handleManualRefresh}
+                onDeleteAll={deleteAllItems}
+                onRetryUpload={handleRetryUpload}
+                onDismissUpload={handleDismissUpload}
+                onDownload={downloadOrPreview}
+                onClosePreview={closePreview}
+                onOpenLocation={setLocModalId}
+                onOpenLightbox={handleOpenLightbox}
+                onDelete={deleteItem}
+                onToggleBlur={toggleBlur}
+                onCopied={handleCopied}
+                onToast={toast}
+              />
+            </div>
+          )}
+
+          {tab !== 'sync' && (
+            <Suspense
+              fallback={
+                <div className="py-16 text-center text-sm text-slate-500 dark:text-slate-400">
+                  Memuat…
+                </div>
+              }
+            >
+              {tab === 'apk' && (
+                <ApkCenterView
+                  cfg={cfg}
+                  onSavedDownload={saveDownloadRecord}
+                  onOpenLocation={setLocModalId}
+                  onOpenDownloadsSheet={() => setShowDownloads(true)}
+                  onToast={toast}
+                />
+              )}
+              {tab === 'settings' && (
+                <SettingsView
+                  cfg={cfg}
+                  onSave={handleSaveSettings}
+                  onQuickUpdate={quickUpdateConfig}
+                  onToast={toast}
+                  onError={setErrorMsg}
+                />
+              )}
+            </Suspense>
+          )}
+        </div>
       </main>
 
-      {/* Mobile bottom navigation (56px — combined sticky height 104px < 15% of mobile viewport) */}
+      {/* Mobile bottom navigation with gliding active indicator */}
       <nav
         aria-label="Navigasi utama"
         className="fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md md:hidden pb-safe"
       >
-        <div className="grid grid-cols-3 h-14">
-          <button
-            type="button"
-            onClick={() => setTab('sync')}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
-              tab === 'sync'
-                ? 'text-sky-600 dark:text-sky-400'
-                : 'text-slate-500 dark:text-slate-400'
-            }`}
+        <div className="relative grid grid-cols-3 h-14">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 left-0 h-full w-1/3 flex justify-center kf-nav-spring"
+            style={{ transform: `translate3d(${Math.max(0, TAB_ORDER.indexOf(tab)) * 100}%, 0, 0)` }}
           >
-            <ArrowLeftRight className="h-5 w-5" />
-            <span>Kirim</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('apk')}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
-              tab === 'apk'
-                ? 'text-sky-600 dark:text-sky-400'
-                : 'text-slate-500 dark:text-slate-400'
-            }`}
-          >
-            <Smartphone className="h-5 w-5" />
-            <span>APK &amp; PC</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('settings')}
-            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
-              tab === 'settings'
-                ? 'text-sky-600 dark:text-sky-400'
-                : 'text-slate-500 dark:text-slate-400'
-            }`}
-          >
-            <Settings className="h-5 w-5" />
-            <span>Pengaturan</span>
-          </button>
+            <span className="h-[3px] w-12 rounded-b-full bg-sky-600 dark:bg-sky-400" />
+          </div>
+          {(
+            [
+              { id: 'sync', label: 'Kirim', Icon: ArrowLeftRight },
+              { id: 'apk', label: 'APK & PC', Icon: Smartphone },
+              { id: 'settings', label: 'Pengaturan', Icon: Settings },
+            ] as const
+          ).map(({ id, label, Icon }) => {
+            const active = tab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                aria-current={active ? 'page' : undefined}
+                onClick={() => switchTab(id)}
+                className={`relative z-10 flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold active:scale-95 transition-[color,transform] duration-200 ${
+                  active
+                    ? 'text-sky-600 dark:text-sky-400'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                <span
+                  className={`inline-flex h-6 w-10 items-center justify-center rounded-full transition-colors duration-200 ${
+                    active ? 'bg-sky-100/80 dark:bg-sky-950/70' : 'bg-transparent'
+                  }`}
+                >
+                  <Icon
+                    className={`h-[18px] w-[18px] kf-nav-spring ${
+                      active ? '-translate-y-[0.5px] scale-105' : 'scale-100'
+                    }`}
+                  />
+                </span>
+                <span>{label}</span>
+              </button>
+            );
+          })}
         </div>
       </nav>
 
@@ -1928,7 +1998,7 @@ export default function App() {
         </div>
       )}
 
-      <OfflineBanner />
+      <OfflineBanner onOpenQuickShare={() => setShowQuickShare(true)} />
 
       <QrPairModal
         open={showQrModal}
@@ -1942,6 +2012,29 @@ export default function App() {
         record={locModalId ? dlMap[locModalId] || null : null}
         onClose={() => setLocModalId(null)}
         onUpdateRecord={saveDownloadRecord}
+        onToast={toast}
+      />
+
+      <DownloadsModal
+        open={showDownloads}
+        dlMap={dlMap}
+        onClose={() => setShowDownloads(false)}
+        onInspect={setLocModalId}
+        onClearHistory={() => {
+          setDlMap({});
+          lsSet('kf_dl', '{}');
+          toast('Riwayat unduhan dibersihkan');
+        }}
+        onToast={toast}
+      />
+
+      <QuickShareModal
+        open={showQuickShare}
+        isOnline={isOnline}
+        dlMap={dlMap}
+        onClose={() => setShowQuickShare(false)}
+        onSavedDownload={saveDownloadRecord}
+        onOpenLocation={setLocModalId}
         onToast={toast}
       />
 

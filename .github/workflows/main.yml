@@ -65,7 +65,13 @@ jobs:
 
       - name: Build Debug APK
         working-directory: android
-        run: gradle assembleDebug --no-daemon
+        run: |
+          if [ ! -f app/debug.keystore ]; then
+            echo "PERINGATAN: app/debug.keystore tidak ditemukan, membuat keystore sementara."
+          fi
+          VC=$((100 + ${GITHUB_RUN_NUMBER:-1}))
+          echo "Building APK with versionCode=$VC"
+          gradle assembleDebug -PappVersionCode="$VC" --no-daemon
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4

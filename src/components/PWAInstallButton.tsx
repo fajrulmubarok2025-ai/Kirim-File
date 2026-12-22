@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Download, Smartphone, WifiOff, X } from 'lucide-react';
+import { Download, Share2, Smartphone, WifiOff, X } from 'lucide-react';
 import { useOnlineStatus, usePWAInstall } from '../hooks/usePWAInstall';
 
 interface PWAInstallButtonProps {
@@ -94,17 +94,33 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   return null;
 };
 
-export const OfflineBanner: React.FC = () => {
+interface OfflineBannerProps {
+  onOpenQuickShare?: () => void;
+}
+
+export const OfflineBanner: React.FC<OfflineBannerProps> = ({ onOpenQuickShare }) => {
   const isOnline = useOnlineStatus();
   if (isOnline) return null;
 
   return (
     <div
       role="status"
-      className="fixed bottom-20 md:bottom-5 left-4 z-50 flex items-center gap-2 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white shadow-lg"
+      className="fixed bottom-[4.5rem] md:bottom-5 left-4 right-4 sm:right-auto z-40 flex items-center justify-between gap-2.5 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white shadow-lg"
     >
-      <WifiOff className="h-4 w-4 shrink-0" />
-      <span>Mode Offline — Data tersimpan tetap bisa diakses</span>
+      <div className="flex items-center gap-2 min-w-0">
+        <WifiOff className="h-4 w-4 shrink-0" />
+        <span className="truncate">Offline — tetap bisa kirim file</span>
+      </div>
+      {onOpenQuickShare && (
+        <button
+          type="button"
+          onClick={onOpenQuickShare}
+          className="inline-flex items-center gap-1 rounded-lg bg-white/20 hover:bg-white/30 px-2.5 py-1 text-[11px] font-bold text-white transition whitespace-nowrap shrink-0"
+        >
+          <Share2 className="h-3 w-3" />
+          <span>Quick Share</span>
+        </button>
+      )}
     </div>
   );
 };

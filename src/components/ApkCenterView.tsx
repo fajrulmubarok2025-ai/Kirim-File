@@ -6,78 +6,151 @@ import {
   Download,
   FileCode2,
   FolderArchive,
+  FolderOpen,
   RefreshCw,
   Settings,
   ShieldAlert,
   Smartphone,
   XCircle,
 } from 'lucide-react';
-import { SyncConfig } from '../types';
+import { DownloadRecord, SyncConfig } from '../types';
 import {
   GITHUB_WORKFLOW_YML,
   generateAndroidApkProjectZip,
   generateFixedPcHtml,
 } from '../lib/generators';
+import { cacheSaveBlob } from '../lib/idb';
 import {
   DiagnosticReport,
   getCapabilities,
   openInstallUnknownSettings,
   probeEnvironmentApis,
+  saveViaNativeChunked,
 } from '../lib/nativeBridge';
-import { copyTextToClipboard, triggerAnchorDownload } from '../lib/utils';
+import { copyTextToClipboard, getPlatform, triggerAnchorDownload } from '../lib/utils';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface ApkCenterViewProps {
   cfg: SyncConfig;
+  onSavedDownload: (id: string, record: DownloadRecord) => void;
+  onOpenLocation: (id: string) => void;
+  onOpenDownloadsSheet: () => void;
   onToast: (msg: string) => void;
 }
 
 const EVALUATION_ITEMS = [
   {
-    feature: 'Pasang APK (Android)',
+    feature: 'Update APK Tanpa Uninstall',
     problem:
-      'Versi lama mengubah seluruh APK menjadi satu string besar (rawan crash OOM) dan belum memiliki bridge native.',
-    fix: 'Bridge chunked per 192 KB ke MediaStore.Downloads, salin ke FileProvider, serta cek izin Sumber tidak dikenal otomatis.',
+      'GitHub Actions sebelumnya membuat debug keystore acak di setiap build sehingga Android menolak update.',
+    fix: 'Keystore tetap (android/app/debug.keystore) dan versionCode otomatis bertambah setiap run GitHub Actions.',
   },
   {
-    feature: 'Lokasi File',
+    feature: 'Unduh HTML PC & ZIP di APK',
     problem:
-      'Hidden iframe intent diblokir Chrome/WebView karena kehilangan user gesture dan selalu gagal di PC.',
-    fix: 'Modal detail lokasi dengan tautan intent langsung (Android), native openDownloads/openFile (APK), dan pilih folder simpan (PC).',
+      'Android WebView mengabaikan tautan unduhan blob: sehingga tombol Unduh HTML PC tidak menghasilkan file.',
+    fix: 'Menggunakan bridge native KirimNative (MediaStore.Downloads) dan menyimpan riwayat lokasi file otomatis.',
   },
   {
-    feature: 'Tampilan WebView APK',
+    feature: 'Lokasi File Cepat',
     problem:
-      'Memuat HTML mandiri terpisah membuat tampilan APK berbeda dengan aplikasi web terbaru.',
-    fix: 'Build GitHub Actions otomatis membundel aplikasi web terbaru langsung ke dalam APK via WebViewAssetLoader HTTPS.',
+      'Pengguna harus mencari manual file yang baru diunduh di dalam aplikasi File Manager HP.',
+    fix: 'Tombol File Tersimpan di bar atas dan modal lokasi otomatis menampilkan path asli serta 1-tap Buka/Pasang.',
   },
   {
-    feature: 'Stabilitas & Performa',
+    feature: 'Tampilan & Performa',
     problem:
       'Pengetikan teks dan progres transfer sebelumnya memicu render ulang seluruh daftar kiriman.',
-    fix: 'Komponen terpisah yang di-memo, lazy loading tab sekunder, base64 cepat tanpa salinan Blob ganda, dan animasi scaleX.',
+    fix: 'Tampilan APK identik dengan preview web, komponen memoized, lazy-load tab, base64 cepat, dan animasi scaleX.',
   },
 ];
 
-export const ApkCenterView: React.FC<ApkCenterViewProps> = ({ cfg, onToast }) => {
+export const ApkCenterView: React.FC<ApkCenterViewProps> = ({
+  cfg,
+  onSavedDownload,
+  onOpenLocation,
+  onOpenDownloadsSheet,
+  onToast,
+}) => {
   const [buildingZip, setBuildingZip] = useState(false);
+  const [savingHtml, setSavingHtml] = useState(false);
+  const [lastHtmlId, setLastHtmlId] = useState<string | null>(null);
+  const [lastZipId, setLastZipId] = useState<string | null>(null);
   const [report, setReport] = useState<DiagnosticReport | null>(null);
   const caps = getCapabilities();
   const isInsideNativeApk = caps.hasNativeChunkedSave;
 
-  const handleDownloadPcHtml = () => {
-    const html = generateFixedPcHtml(cfg.url, cfg.room);
-    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-    triggerAnchorDownload(blob, 'Kirim-File-Sync-v4-PC.html');
-    onToast('Mengunduh HTML v4 untuk komputer (PC)');
+  const saveGeneratedFile = async (
+    id: string,
+    blob: Blob,
+    fileName: string,
+    mimeType: string
+  ) => {
+    await cacheSaveBlob(id, fileName, mimeType, blob);
+
+    if (caps.hasNativeChunkedSave) {
+      const res = await saveViaNativeChunked(id, blob, fileName, mimeType, false);
+      if (!res.ok) throw new Error(res.message);
+      onSavedDownload(id, {
+        n: res.path ? res.path.split('/').pop() || fileName : fileName,
+        s: blob.size,
+        t: Date.now(),
+        mime: mimeType,
+        uri: res.uri,
+        path: res.path || `Download/${fileName}`,
+        cached: true,
+        source: 'native',
+        platform: getPlatform(),
+      });
+      onToast(res.message);
+      onOpenLocation(id);
+      return;
+    }
+
+    triggerAnchorDownload(blob, fileName);
+    onSavedDownload(id, {
+      n: fileName,
+      s: blob.size,
+      t: Date.now(),
+      mime: mimeType,
+      path: caps.isAndroid
+        ? `Penyimpanan Internal / Download / ${fileName}`
+        : 'Folder Download browser komputer',
+      cached: true,
+      source: 'browser',
+      platform: getPlatform(),
+    });
+    onToast(`Tersimpan: ${fileName}`);
+    onOpenLocation(id);
+  };
+
+  const handleDownloadPcHtml = async () => {
+    setSavingHtml(true);
+    try {
+      const html = generateFixedPcHtml(cfg.url, cfg.room);
+      const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+      const id = `pc-html-${Date.now()}`;
+      await saveGeneratedFile(id, blob, 'Kirim-File-Sync-v4-PC.html', 'text/html');
+      setLastHtmlId(id);
+    } catch (err) {
+      onToast(`Gagal menyimpan HTML PC: ${(err as Error).message}`);
+    } finally {
+      setSavingHtml(false);
+    }
   };
 
   const handleDownloadApkProject = async () => {
     setBuildingZip(true);
     try {
       const zip = await generateAndroidApkProjectZip(cfg.url, cfg.room);
-      triggerAnchorDownload(zip, 'Kirim-File-Android-APK-v4-Project.zip');
-      onToast('Proyek APK Android (.zip) berhasil diunduh');
+      const id = `apk-zip-${Date.now()}`;
+      await saveGeneratedFile(
+        id,
+        zip,
+        'Kirim-File-Android-APK-v4-Project.zip',
+        'application/zip'
+      );
+      setLastZipId(id);
     } catch (err) {
       onToast(`Gagal membuat ZIP proyek APK: ${(err as Error).message}`);
     } finally {
@@ -87,16 +160,11 @@ export const ApkCenterView: React.FC<ApkCenterViewProps> = ({ cfg, onToast }) =>
 
   const handleCopyWorkflow = async () => {
     const ok = await copyTextToClipboard(GITHUB_WORKFLOW_YML);
-    onToast(
-      ok
-        ? 'Isi build-apk.yml disalin ke clipboard'
-        : 'Gagal menyalin otomatis'
-    );
+    onToast(ok ? 'Isi build-apk.yml disalin ke clipboard' : 'Gagal menyalin otomatis');
   };
 
   return (
     <div className="space-y-6">
-      {/* Primary actions — hide PWA card when already running inside native Android APK */}
       <div
         className={`grid grid-cols-1 ${
           isInsideNativeApk ? 'md:grid-cols-2' : 'md:grid-cols-3'
@@ -115,7 +183,7 @@ export const ApkCenterView: React.FC<ApkCenterViewProps> = ({ cfg, onToast }) =>
               <strong>Lokasi File</strong>, dan WebView HTTPS.
             </p>
           </div>
-          <div className="mt-5">
+          <div className="mt-5 space-y-2">
             <button
               type="button"
               disabled={buildingZip}
@@ -123,8 +191,18 @@ export const ApkCenterView: React.FC<ApkCenterViewProps> = ({ cfg, onToast }) =>
               className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-sky-700 active:scale-[0.98] disabled:opacity-60 transition min-h-[44px]"
             >
               <Download className="h-4 w-4 shrink-0" />
-              <span>{buildingZip ? 'Menyiapkan ZIP…' : 'Unduh Proyek (.zip)'}</span>
+              <span>{buildingZip ? 'Menyimpan ZIP…' : 'Unduh Proyek (.zip)'}</span>
             </button>
+            {lastZipId && (
+              <button
+                type="button"
+                onClick={() => onOpenLocation(lastZipId)}
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition min-h-[40px]"
+              >
+                <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+                <span>Lokasi file ZIP</span>
+              </button>
+            )}
           </div>
         </article>
 
@@ -141,15 +219,26 @@ export const ApkCenterView: React.FC<ApkCenterViewProps> = ({ cfg, onToast }) =>
               ruang dan database yang sama.
             </p>
           </div>
-          <div className="mt-5">
+          <div className="mt-5 space-y-2">
             <button
               type="button"
+              disabled={savingHtml}
               onClick={handleDownloadPcHtml}
-              className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-2.5 text-sm font-semibold text-slate-900 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition min-h-[44px]"
+              className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-2.5 text-sm font-semibold text-slate-900 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60 transition min-h-[44px]"
             >
               <Download className="h-4 w-4 shrink-0" />
-              <span>Unduh HTML PC</span>
+              <span>{savingHtml ? 'Menyimpan…' : 'Unduh HTML PC'}</span>
             </button>
+            {lastHtmlId && (
+              <button
+                type="button"
+                onClick={() => onOpenLocation(lastHtmlId)}
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition min-h-[40px]"
+              >
+                <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+                <span>Lokasi file HTML PC</span>
+              </button>
+            )}
           </div>
         </article>
 
@@ -178,14 +267,23 @@ export const ApkCenterView: React.FC<ApkCenterViewProps> = ({ cfg, onToast }) =>
 
       {/* Automatic build guide */}
       <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6">
-        <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-          Build Otomatis di GitHub Actions
-        </h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+            Build Otomatis di GitHub Actions
+          </h3>
+          <button
+            type="button"
+            onClick={onOpenDownloadsSheet}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition min-h-[38px]"
+          >
+            <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+            <span>File Tersimpan</span>
+          </button>
+        </div>
         <ol className="mt-3 space-y-2 text-sm text-slate-700 dark:text-slate-300 list-decimal list-inside leading-relaxed">
           <li>
-            Proyek ini sudah menyertakan folder <span className="font-mono text-xs">android/</span>{' '}
-            dan <span className="font-mono text-xs">.github/workflows/main.yml</span> — setiap push
-            ke GitHub otomatis mem-build APK dengan tampilan terbaru.
+            Proyek ini sudah memakai <strong>keystore tetap</strong> (<span className="font-mono text-xs">android/app/debug.keystore</span>)
+            dan <span className="font-mono text-xs">versionCode</span> otomatis agar update berikutnya langsung bisa dipasang tanpa uninstall.
           </li>
           <li>
             Buka tab <strong>Actions</strong> di GitHub, pilih run terbaru yang centang hijau, lalu
@@ -193,8 +291,7 @@ export const ApkCenterView: React.FC<ApkCenterViewProps> = ({ cfg, onToast }) =>
           </li>
           <li>
             Jika mengunggah file ZIP ke repository lain yang melewati folder tersembunyi{' '}
-            <span className="font-mono text-xs">.github/</span>, gunakan tombol di bawah untuk
-            menyalin workflow manual.
+            <span className="font-mono text-xs">.github/</span>, gunakan tombol salin workflow manual di bawah.
           </li>
         </ol>
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">

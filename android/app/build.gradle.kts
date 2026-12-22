@@ -3,6 +3,8 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val ciVersionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 7
+
 android {
     namespace = "id.kirimfile.sync"
     compileSdk = 35
@@ -11,11 +13,26 @@ android {
         applicationId = "id.kirimfile.sync"
         minSdk = 24
         targetSdk = 35
-        versionCode = 6
-        versionName = "4.2"
+        versionCode = ciVersionCode
+        versionName = "4.3"
+    }
+
+    signingConfigs {
+        getByName("debug") {
+            val fixedKeystore = file("debug.keystore")
+            if (fixedKeystore.exists()) {
+                storeFile = fixedKeystore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
     }
 
     buildTypes {
+        getByName("debug") {
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = false
         }

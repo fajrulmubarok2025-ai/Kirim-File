@@ -1118,7 +1118,18 @@ class MainActivity : AppCompatActivity() {
             values.clear()
             values.put(MediaStore.Downloads.IS_PENDING, 0)
             resolver.update(uri, values, null, null)
-            Pair(uri, "Download/$safeName")
+            var actualName = safeName
+            try {
+                resolver.query(uri, arrayOf(MediaStore.Downloads.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) {
+                        val idx = c.getColumnIndex(MediaStore.Downloads.DISPLAY_NAME)
+                        if (idx >= 0) actualName = c.getString(idx) ?: safeName
+                    }
+                }
+            } catch (_: Exception) {
+                // ignore query failure and use safeName
+            }
+            Pair(uri, "Download/$actualName")
         } else {
             val canWritePublic = ContextCompat.checkSelfPermission(
                 this,
@@ -1210,9 +1221,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openDownloadsFolder(): Boolean {
-        val dmIntent = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
         val docUri = DocumentsContract.buildDocumentUri(
             "com.android.externalstorage.documents",
             "primary:Download"
@@ -1221,20 +1229,33 @@ class MainActivity : AppCompatActivity() {
             setDataAndType(docUri, DocumentsContract.Document.MIME_TYPE_DIR)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
+        val dmIntent = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val browseIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+            setDataAndType(docUri, "*/*")
+            addCategory(Intent.CATEGORY_OPENABLE)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
         runOnUiThread {
             try {
-                // 1. Intent resmi DownloadManager
-                startActivity(dmIntent)
+                // 1. Buka langsung ke folder Download lewat DocumentsUI (Samsung/Pixel/Xiaomi)
+                startActivity(docIntent)
             } catch (_: Exception) {
                 try {
-                    // 2. Fallback DocumentsUI langsung ke folder Download
-                    startActivity(docIntent)
+                    // 2. Fallback resmi DownloadManager
+                    startActivity(dmIntent)
                 } catch (_: Exception) {
-                    Toast.makeText(
-                        this,
-                        "Buka aplikasi File/Berkas → folder Download",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    try {
+                        // 3. Fallback pemilih berkas umum
+                        startActivity(Intent.createChooser(browseIntent, "Buka folder Download"))
+                    } catch (_: Exception) {
+                        Toast.makeText(
+                            this,
+                            "Buka aplikasi File/Berkas → folder Download",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                 }
             }
         }
@@ -1350,6 +1371,9 @@ class MainActivity : AppCompatActivity() {
             return try {
                 val uri = Uri.parse(uriString)
                 val mime = mimeType.ifBlank { "*/*" }
+                if (mime == "application/vnd.android.package-archive") {
+                    return launchApkInstaller(uri)
+                }
                 val intent = Intent(Intent.ACTION_VIEW).apply {
                     setDataAndType(uri, mime)
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)

@@ -81,9 +81,12 @@ export interface KirimNativeBridge {
   beginSave?: (id: string, fileName: string, mimeType: string) => boolean | string;
   appendChunk?: (id: string, base64Chunk: string) => boolean;
   finishSave?: (id: string, openInstaller: boolean) => string;
+  finishShare?: (id: string, title: string) => string;
   abortSave?: (id: string) => void;
   // v4 direct helpers
   saveFile?: (fileName: string, base64Data: string, mimeType: string) => string;
+  shareSavedUri?: (uri: string, mimeType: string, title: string) => boolean;
+  shareText?: (text: string, title: string) => boolean;
   installSavedUri?: (uri: string) => boolean | string;
   openFile?: (uri: string, mimeType: string) => boolean | string;
   openDownloads?: () => boolean;

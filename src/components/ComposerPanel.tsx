@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { Clipboard, FolderUp, Send, Upload, X } from 'lucide-react';
+import { Clipboard, FolderUp, Send, Share2, Upload, X } from 'lucide-react';
 import { MAX_SERVER_FILE_SIZE, SyncConfig } from '../types';
 import { formatBytes } from '../lib/utils';
 
@@ -12,6 +12,7 @@ interface ComposerPanelProps {
   onEnqueueFiles: (files: File[], forceZip?: boolean) => void;
   onSendText: (text: string) => Promise<boolean>;
   onClipboardSend: () => void;
+  onOpenQuickShare: () => void;
   onToast: (msg: string) => void;
 }
 
@@ -23,6 +24,7 @@ export const ComposerPanel: React.FC<ComposerPanelProps> = React.memo(
     onEnqueueFiles,
     onSendText,
     onClipboardSend,
+    onOpenQuickShare,
     onToast,
   }) => {
     const [composerTab, setComposerTab] = useState<ComposerTab>('file');
@@ -51,20 +53,27 @@ export const ComposerPanel: React.FC<ComposerPanelProps> = React.memo(
 
     return (
       <section className="lg:col-span-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-4">
-        {/* Mobile segmented switcher */}
+        {/* Mobile segmented switcher with sliding indicator */}
         <div
-          className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 dark:bg-slate-950 p-1 lg:hidden"
+          className="relative grid grid-cols-2 rounded-xl bg-slate-100 dark:bg-slate-950 p-1 lg:hidden"
           role="tablist"
           aria-label="Jenis kiriman"
         >
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(50%-4px)] rounded-lg bg-white dark:bg-slate-800 shadow-xs kf-nav-spring"
+            style={{
+              transform: `translate3d(${composerTab === 'file' ? 0 : 100}%, 0, 0)`,
+            }}
+          />
           <button
             type="button"
             role="tab"
             aria-selected={composerTab === 'file'}
             onClick={() => setComposerTab('file')}
-            className={`rounded-lg py-2 text-xs font-semibold transition-colors min-h-[40px] whitespace-nowrap ${
+            className={`relative z-10 rounded-lg py-2 text-xs font-semibold transition-colors min-h-[40px] whitespace-nowrap ${
               composerTab === 'file'
-                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                ? 'text-slate-900 dark:text-white'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
@@ -75,9 +84,9 @@ export const ComposerPanel: React.FC<ComposerPanelProps> = React.memo(
             role="tab"
             aria-selected={composerTab === 'text'}
             onClick={() => setComposerTab('text')}
-            className={`rounded-lg py-2 text-xs font-semibold transition-colors min-h-[40px] whitespace-nowrap ${
+            className={`relative z-10 rounded-lg py-2 text-xs font-semibold transition-colors min-h-[40px] whitespace-nowrap ${
               composerTab === 'text'
-                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                ? 'text-slate-900 dark:text-white'
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
@@ -129,11 +138,11 @@ export const ComposerPanel: React.FC<ComposerPanelProps> = React.memo(
             }}
           />
 
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-3 gap-2">
             <button
               type="button"
               onClick={() => folderInputRef.current?.click()}
-              className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 active:scale-[0.98] transition min-h-[44px] whitespace-nowrap"
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-2.5 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 active:scale-[0.98] transition min-h-[44px] whitespace-nowrap"
             >
               <FolderUp className="h-4 w-4 shrink-0" />
               <span>Folder</span>
@@ -141,10 +150,19 @@ export const ComposerPanel: React.FC<ComposerPanelProps> = React.memo(
             <button
               type="button"
               onClick={onClipboardSend}
-              className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 active:scale-[0.98] transition min-h-[44px] whitespace-nowrap"
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-2.5 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 active:scale-[0.98] transition min-h-[44px] whitespace-nowrap"
             >
               <Clipboard className="h-4 w-4 shrink-0" />
               <span>Clipboard</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenQuickShare}
+              title="Berbagi file tanpa internet (Quick Share / Bluetooth / Hotspot)"
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/40 px-2.5 py-2 text-xs font-semibold text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/50 active:scale-[0.98] transition min-h-[44px] whitespace-nowrap"
+            >
+              <Share2 className="h-4 w-4 shrink-0" />
+              <span>Offline</span>
             </button>
           </div>
 

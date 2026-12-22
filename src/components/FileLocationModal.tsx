@@ -20,6 +20,7 @@ import {
   openNativeSavedFile,
   saveWithFilePicker,
   shareBlobFile,
+  shareSavedRecordOffline,
 } from '../lib/nativeBridge';
 import { copyTextToClipboard, formatBytes, triggerAnchorDownload } from '../lib/utils';
 
@@ -124,14 +125,21 @@ export const FileLocationModal: React.FC<FileLocationModalProps> = ({
   };
 
   const handleShare = async () => {
-    if (!cachedBlob) return;
+    if (shareSavedRecordOffline(record)) {
+      onToast('Membuka Quick Share / Bluetooth');
+      return;
+    }
+    if (!cachedBlob) {
+      onToast('File tidak ada di cache — gunakan tombol Buka Download untuk berbagi');
+      return;
+    }
     const ok = await shareBlobFile(
       cachedBlob,
       record.n,
       record.mime || 'application/octet-stream'
     );
     if (!ok) {
-      onToast('Perangkat ini tidak mendukung bagikan file langsung');
+      onToast('Perangkat ini tidak mendukung Quick Share file langsung');
     }
   };
 
@@ -149,7 +157,7 @@ export const FileLocationModal: React.FC<FileLocationModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-t-3xl sm:rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-2xl pb-safe"
+        className="w-full max-w-md rounded-t-3xl sm:rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-2xl pb-safe kf-sheet-enter"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-slate-300 dark:bg-slate-700 sm:hidden" />
@@ -272,14 +280,15 @@ export const FileLocationModal: React.FC<FileLocationModalProps> = ({
             </button>
           )}
 
-          {cachedBlob && caps.hasWebShareFiles && (
+          {((caps.hasNativeQuickShare && Boolean(record.uri)) ||
+            (cachedBlob && (caps.hasWebShareFiles || caps.hasNativeQuickShare))) && (
             <button
               type="button"
               onClick={handleShare}
-              className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 px-3.5 py-2.5 text-sm font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition min-h-[44px]"
+              className="inline-flex items-center justify-center gap-2 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/40 px-3.5 py-2.5 text-sm font-semibold text-sky-700 dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/50 transition min-h-[44px]"
             >
               <Share2 className="h-4 w-4" />
-              <span>Bagikan / Buka</span>
+              <span>Quick Share</span>
             </button>
           )}
 

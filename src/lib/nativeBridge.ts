@@ -7,6 +7,7 @@ export interface NativeCapabilities {
   hasNativeOpenDownloads: boolean;
   hasNativeOpenFile: boolean;
   hasNativeInstallUri: boolean;
+  hasNativeQuickShare: boolean;
   hasCanInstallPackages: boolean;
   hasFileSystemAccess: boolean;
   hasWebShareFiles: boolean;
@@ -45,6 +46,9 @@ export function getCapabilities(): NativeCapabilities {
     hasNativeOpenDownloads: Boolean(kn && kn.openDownloads),
     hasNativeOpenFile: Boolean(kn && kn.openFile),
     hasNativeInstallUri: Boolean(kn && kn.installSavedUri),
+    hasNativeQuickShare: Boolean(
+      kn && ((kn.beginSave && kn.appendChunk && kn.finishShare) || kn.shareSavedUri || kn.shareText)
+    ),
     hasCanInstallPackages: Boolean(kn && kn.canInstallPackages),
     hasFileSystemAccess: typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function',
     hasWebShareFiles: detectWebShareFiles(),
@@ -184,6 +188,30 @@ export async function saveWithFilePicker(
 }
 
 export async function shareBlobFile(blob: Blob, fileName: string, mimeType: string): Promise<boolean> {
+  const kn = typeof window !== 'undefined' ? window.KirimNative : undefined;
+  if (kn && kn.beginSave && kn.appendChunk && kn.finishShare) {
+    const shareId = `qs_${Date.now()}`;
+    const started = kn.beginSave(shareId, fileName, mimeType || blob.type || 'application/octet-stream');
+    if (started) {
+      try {
+        const SLICE = 192 * 1024;
+        for (let offset = 0; offset < blob.size; offset += SLICE) {
+          const chunk = await readUint8(blob.slice(offset, Math.min(blob.size, offset + SLICE)));
+          const ok = kn.appendChunk(shareId, uint8ToBase64(chunk));
+          if (!ok) throw new Error('Gagal menulis potongan file Quick Share');
+        }
+        const raw = kn.finishShare(shareId, fileName);
+        const parsed = JSON.parse(raw || '{}') as { ok?: boolean };
+        if (parsed.ok) return true;
+      } catch {
+        try {
+          kn.abortSave?.(shareId);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
   if (!navigator.share) return false;
   try {
     const file = new File([blob], fileName, {
@@ -200,6 +228,40 @@ export async function shareBlobFile(blob: Blob, fileName: string, mimeType: stri
   } catch {
     return false;
   }
+}
+
+export function shareSavedRecordOffline(record: DownloadRecord): boolean {
+  const kn = typeof window !== 'undefined' ? window.KirimNative : undefined;
+  if (kn && kn.shareSavedUri && record.uri) {
+    try {
+      return Boolean(kn.shareSavedUri(record.uri, record.mime || '*/*', record.n || 'file'));
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export async function shareTextOffline(text: string, title = 'Kirim File'): Promise<boolean> {
+  const clean = text.trim();
+  if (!clean) return false;
+  const kn = typeof window !== 'undefined' ? window.KirimNative : undefined;
+  if (kn && kn.shareText) {
+    try {
+      if (kn.shareText(clean, title)) return true;
+    } catch {
+      // fall through
+    }
+  }
+  if (typeof navigator !== 'undefined' && navigator.share) {
+    try {
+      await navigator.share({ title, text: clean });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 export function openNativeDownloads(): boolean {
