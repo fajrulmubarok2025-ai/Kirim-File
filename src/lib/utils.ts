@@ -42,6 +42,17 @@ export const formatSpeed = (t0: number, bytes: number, total: number): string =>
   return ` · ${formatBytes(rate)}/dtk${eta}`;
 };
 
+export const formatRelativeTime = (ts: number): string => {
+  const diff = Math.max(0, Date.now() - ts);
+  const sec = Math.floor(diff / 1000);
+  if (sec < 45) return 'Baru saja';
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min} mnt lalu`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr} jam lalu`;
+  return new Date(ts).toLocaleDateString('id-ID', { day: 'numeric', month: 'short' });
+};
+
 export const blobToBase64 = (blob: Blob): Promise<string> =>
   new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -55,7 +66,7 @@ export const blobToBase64 = (blob: Blob): Promise<string> =>
 
 export const uint8ToBase64 = (u8: Uint8Array): string => {
   let bin = '';
-  const step = 32768;
+  const step = 8192;
   for (let i = 0; i < u8.length; i += step) {
     bin += String.fromCharCode(...u8.subarray(i, i + step));
   }

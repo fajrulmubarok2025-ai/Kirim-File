@@ -3,34 +3,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   Check,
-  Clipboard,
   Copy,
-  Download,
-  ExternalLink,
-  Eye,
-  EyeOff,
-  File as FileIcon,
-  FileText,
-  Film,
-  FolderOpen,
-  FolderUp,
-  Image as ImageIcon,
   Lock,
   Moon,
-  Music,
-  Package,
   QrCode,
-  RefreshCw,
-  Search,
-  Send,
   Settings,
   Smartphone,
   Sun,
-  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -44,7 +27,6 @@ import {
   ResolvedMeta,
   SyncConfig,
   SyncStatusKind,
-  TTL_HOURS,
   TransferState,
   UploadTask,
 } from './types';
@@ -67,7 +49,6 @@ import {
 } from './lib/nativeBridge';
 import {
   base64ToUint8,
-  blobToBase64,
   compressImageIfNeeded,
   copyTextToClipboard,
   createThumbnail,
@@ -77,8 +58,6 @@ import {
   getPlatform,
   getPreviewKind,
   isApkFile,
-  isHttpUrl,
-  isSafeImageDataUrl,
   lsGet,
   lsSet,
   makeZipFromFiles,
@@ -87,18 +66,24 @@ import {
   retryAsync,
   sha256Hex,
   triggerAnchorDownload,
+  uint8ToBase64,
 } from './lib/utils';
 import { ConfirmModal } from './components/ConfirmModal';
 import { FileLocationModal } from './components/FileLocationModal';
-import { OfflineBanner, PWAInstallButton } from './components/PWAInstallButton';
-import { ApkCenterView } from './components/ApkCenterView';
-import { SettingsView } from './components/SettingsView';
+import { OfflineBanner } from './components/PWAInstallButton';
 import { QrPairModal } from './components/QrPairModal';
-import { usePWAInstall } from './hooks/usePWAInstall';
+import { ComposerPanel } from './components/ComposerPanel';
+import { FilterCounts, FilterMode, InboxPanel, VisibleSyncItem } from './components/InboxPanel';
+import { PreviewEntry } from './components/SyncItemRow';
+
+const ApkCenterView = lazy(() =>
+  import('./components/ApkCenterView').then((m) => ({ default: m.ApkCenterView }))
+);
+const SettingsView = lazy(() =>
+  import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
 
 type TabId = 'sync' | 'apk' | 'settings';
-type FilterMode = 'all' | 'file' | 'image' | 'apk' | 'text';
-type ComposerTab = 'file' | 'text';
 
 const ICE_CONFIG: RTCConfiguration = {
   iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
@@ -158,7 +143,7 @@ function applySseEvent(
       }
       return next;
     }
-    return ((data as Record<string, RawSyncItem>) || {});
+    return (data as Record<string, RawSyncItem>) || {};
   }
   const id = seg[0];
   if (seg.length === 1) {
@@ -200,13 +185,6 @@ function getSystemDark(): boolean {
   );
 }
 
-interface PreviewEntry {
-  url: string;
-  kind: 'image' | 'video' | 'audio' | 'pdf' | 'text';
-  name: string;
-  text?: string;
-}
-
 interface ConfirmState {
   title: string;
   message: string;
@@ -244,7 +222,13 @@ export default function App() {
   const pendingDecRef = useRef<Set<string>>(new Set());
 
   const [dlMap, setDlMap] = useState<Record<string, DownloadRecord>>(loadDownloadMap);
+  const dlMapRef = useRef(dlMap);
+  dlMapRef.current = dlMap;
+
   const [transfers, setTransfers] = useState<Record<string, TransferState>>({});
+  const transfersRef = useRef(transfers);
+  transfersRef.current = transfers;
+
   const [uploadTasks, setUploadTasks] = useState<UploadTask[]>([]);
   const [previews, setPreviews] = useState<Record<string, PreviewEntry>>({});
   const previewsRef = useRef(previews);
@@ -256,28 +240,23 @@ export default function App() {
   const [toastMsg, setToastMsg] = useState('');
   const toastTimerRef = useRef<number | null>(null);
 
-  const [textInput, setTextInput] = useState('');
   const [sendingText, setSendingText] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterMode, setFilterMode] = useState<FilterMode>('all');
   const [dragging, setDragging] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
   const [blurredSet, setBlurredSet] = useState<Set<string>>(new Set());
   const [unblurredSet, setUnblurredSet] = useState<Set<string>>(new Set());
   const [locModalId, setLocModalId] = useState<string | null>(null);
   const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [showQrModal, setShowQrModal] = useState(false);
   const [lightbox, setLightbox] = useState<{ url: string; name: string } | null>(null);
-  const [composerTab, setComposerTab] = useState<ComposerTab>('file');
   const [activeDevices, setActiveDevices] = useState<string[]>([]);
   const [refreshing, setRefreshing] = useState(false);
   const [roomCopied, setRoomCopied] = useState(false);
   const [sysDark, setSysDark] = useState(getSystemDark);
-  const { isInstallable, isInstalled, isIOS } = usePWAInstall();
   const dragDepthRef = useRef(0);
-
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const folderInputRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const esRef = useRef<EventSource | null>(null);
@@ -297,7 +276,7 @@ export default function App() {
   const toast = useCallback((msg: string) => {
     setToastMsg(msg);
     if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToastMsg(''), 3400);
+    toastTimerRef.current = window.setTimeout(() => setToastMsg(''), 3200);
   }, []);
 
   const updateConfig = useCallback((next: SyncConfig) => {
@@ -331,9 +310,14 @@ export default function App() {
     return () => mq.removeEventListener?.('change', handler);
   }, []);
 
-  const toggleTheme = () => {
-    updateConfig({ ...cfg, theme: isDark ? 'light' : 'dark' });
-  };
+  const toggleTheme = useCallback(() => {
+    setCfg((prev) => {
+      const curDark = prev.theme === 'dark' || (!prev.theme && getSystemDark());
+      const next: SyncConfig = { ...prev, theme: curDark ? 'light' : 'dark' };
+      lsSet('kf2', JSON.stringify(next));
+      return next;
+    });
+  }, []);
 
   const getBaseUrl = useCallback(
     () => `${cfgRef.current.url.replace(/\/+$/, '')}/rooms/${cfgRef.current.room}`,
@@ -571,13 +555,18 @@ export default function App() {
       dc.binaryType = 'arraybuffer';
       const parts: ArrayBuffer[] = [];
       let got = 0;
+      let lastEmit = 0;
       const done = new Promise<void>((resolve, reject) => {
         dc.onmessage = (ev) => {
           const buf = ev.data as ArrayBuffer;
           parts.push(buf);
           got += buf.byteLength;
-          const pct = Math.round((got / Math.max(1, meta.size)) * 100);
-          onUpdate(Math.min(99, pct), `P2P ${pct}%${formatSpeed(t0, got, meta.size)}`);
+          const now = Date.now();
+          if (got >= meta.size || now - lastEmit >= 100) {
+            lastEmit = now;
+            const pct = Math.round((got / Math.max(1, meta.size)) * 100);
+            onUpdate(Math.min(99, pct), `P2P ${pct}%${formatSpeed(t0, got, meta.size)}`);
+          }
           if (got >= meta.size) resolve();
         };
         dc.onclose = () => {
@@ -623,7 +612,7 @@ export default function App() {
   );
 
   const sweepExpired = useCallback(async () => {
-    const limit = Date.now() - TTL_HOURS * 3600 * 1000;
+    const limit = Date.now() - 24 * 3600 * 1000;
     const current = filesRef.current;
     for (const id of Object.keys(current)) {
       const m = current[id];
@@ -672,7 +661,7 @@ export default function App() {
   const downloadOrPreview = useCallback(
     async (id: string, viewMode: boolean, actionMode?: 'install') => {
       const m = filesRef.current[id];
-      if (!m || transfers[id]) return;
+      if (!m || transfersRef.current[id]) return;
 
       const meta = await resolveMetaAsync(id, m);
       if (!meta.ok) {
@@ -685,7 +674,6 @@ export default function App() {
         ? 'application/vnd.android.package-archive'
         : meta.type || 'application/octet-stream';
 
-      // Fast path: check install permission upfront & launch installer if already saved natively
       if (isInstall && window.KirimNative?.canInstallPackages) {
         try {
           if (!window.KirimNative.canInstallPackages()) {
@@ -694,11 +682,12 @@ export default function App() {
             return;
           }
         } catch {
-          // continue normally if bridge check throws
+          // continue normally
         }
       }
-      if (isInstall && dlMap[id]?.uri && window.KirimNative?.installSavedUri) {
-        if (installNativeSavedApk(dlMap[id])) {
+      const existingDl = dlMapRef.current[id];
+      if (isInstall && existingDl?.uri && window.KirimNative?.installSavedUri) {
+        if (installNativeSavedApk(existingDl)) {
           toast('Membuka pemasang paket Android…');
           return;
         }
@@ -706,11 +695,15 @@ export default function App() {
 
       const runTransfer = async () => {
         const ac = new AbortController();
+        let lastEmit = 0;
         setTransfers((prev) => ({
           ...prev,
           [id]: { progress: 0, statusText: 'Menyiapkan…', controller: ac },
         }));
-        const updateProg = (progress: number, text: string) => {
+        const updateProg = (progress: number, text: string, force = false) => {
+          const now = Date.now();
+          if (!force && progress < 100 && now - lastEmit < 100) return;
+          lastEmit = now;
           setTransfers((prev) =>
             prev[id] ? { ...prev, [id]: { ...prev[id], progress, statusText: text } } : prev
           );
@@ -721,13 +714,12 @@ export default function App() {
         let downloadedOk = false;
 
         try {
-          // Try IndexedDB cache first for instant download/re-install!
-          const cached = !viewMode ? await cacheGetBlob(id) : null;
+          const cached = await cacheGetBlob(id);
           let blob: Blob | null = cached?.blob || null;
 
           if (!blob) {
             if (m.kind === 'p2p') {
-              blob = await p2pGet(id, meta, ac, t0, updateProg);
+              blob = await p2pGet(id, meta, ac, t0, (pct, txt) => updateProg(pct, txt));
             } else {
               const n = m.n || 1;
               const parts: Uint8Array[] = [];
@@ -736,7 +728,9 @@ export default function App() {
                 const indices = Array.from({ length: Math.min(4, n - i) }, (_, k) => i + k);
                 const chunkList = await Promise.all(
                   indices.map((k) =>
-                    retryAsync(() => api<string | null>(`/chunks/${id}/${k}`, 'GET', undefined, ac.signal))
+                    retryAsync(() =>
+                      api<string | null>(`/chunks/${id}/${k}`, 'GET', undefined, ac.signal)
+                    )
                   )
                 );
                 for (const s of chunkList) {
@@ -749,22 +743,21 @@ export default function App() {
                   got += dec.length;
                 }
                 const pct = Math.round((parts.length / n) * 100);
-                updateProg(pct, `Mengunduh ${pct}%${formatSpeed(t0, got, meta.size)}`);
+                updateProg(pct, `Mengunduh ${pct}%${formatSpeed(t0, got, meta.size)}`, pct >= 100);
               }
               blob = new Blob(parts as BlobPart[], { type: effectiveMime });
             }
 
             if (meta.h && isCryptoSupported()) {
-              updateProg(99, 'Memverifikasi SHA-256…');
+              updateProg(99, 'Memverifikasi SHA-256…', true);
               const hash = await sha256Hex(blob);
               if (hash !== meta.h) {
                 throw new Error('Hash SHA-256 tidak cocok — file rusak, silakan unduh ulang');
               }
             }
-          }
 
-          // Cache locally for instant Lokasi file / Pasang ulang APK
-          await cacheSaveBlob(id, meta.name, effectiveMime, blob);
+            await cacheSaveBlob(id, meta.name, effectiveMime, blob);
+          }
 
           if (viewMode) {
             const pKind = getPreviewKind(meta);
@@ -793,7 +786,7 @@ export default function App() {
                 meta.name,
                 effectiveMime,
                 isInstall,
-                (pct) => updateProg(pct, `Menyimpan ke HP ${pct}%`)
+                (pct) => updateProg(pct, `Menyimpan ke HP ${pct}%`, pct >= 100)
               );
               if (!res.ok) throw new Error(res.message);
               saveDownloadRecord(id, {
@@ -883,7 +876,7 @@ export default function App() {
         await runTransfer();
       }
     },
-    [api, burnCheck, dlMap, p2pGet, resolveMetaAsync, saveDownloadRecord, toast, transfers, wake]
+    [api, burnCheck, p2pGet, resolveMetaAsync, saveDownloadRecord, toast, wake]
   );
 
   const handleNewFiles = useCallback(
@@ -941,6 +934,22 @@ export default function App() {
     );
   }, []);
 
+  const refreshPresence = useCallback(() => {
+    const myName =
+      (cfgRef.current.name || getDefaultDeviceName()).trim() || getDefaultDeviceName();
+    api(`/devices/${devIdRef.current}`, 'PUT', { name: myName, ts: Date.now() })
+      .then(() => api<Record<string, { name?: string; ts?: number }> | null>('/devices'))
+      .then((devs) => {
+        if (!devs) return;
+        const lim = Date.now() - 10 * 60 * 1000;
+        const names = Object.values(devs)
+          .filter((d) => d && (d.ts || 0) > lim)
+          .map((d) => (d.name || 'Perangkat').trim());
+        setActiveDevices(Array.from(new Set(names)));
+      })
+      .catch(() => undefined);
+  }, [api]);
+
   const connect = useCallback(() => {
     if (reconnectTimerRef.current !== null) {
       window.clearTimeout(reconnectTimerRef.current);
@@ -965,18 +974,7 @@ export default function App() {
     setFiles({});
     filesRef.current = {};
 
-    const myName = (c.name || getDefaultDeviceName()).trim() || getDefaultDeviceName();
-    api(`/devices/${devIdRef.current}`, 'PUT', { name: myName, ts: Date.now() })
-      .then(() => api<Record<string, { name?: string; ts?: number }> | null>('/devices'))
-      .then((devs) => {
-        if (!devs) return;
-        const lim = Date.now() - 10 * 60 * 1000;
-        const names = Object.values(devs)
-          .filter((d) => d && (d.ts || 0) > lim)
-          .map((d) => (d.name || 'Perangkat').trim());
-        setActiveDevices(Array.from(new Set(names)));
-      })
-      .catch(() => undefined);
+    refreshPresence();
 
     const es = new EventSource(`${getBaseUrl()}/files.json`);
     esRef.current = es;
@@ -1030,9 +1028,8 @@ export default function App() {
         reconnectTimerRef.current = window.setTimeout(connect, 3000);
       }
     };
-  }, [api, getBaseUrl, handleNewFiles, handleRulesError, stopAllP2p]);
+  }, [getBaseUrl, handleNewFiles, handleRulesError, refreshPresence, stopAllP2p]);
 
-  // Connect whenever URL or Room changes
   useEffect(() => {
     connect();
     return () => {
@@ -1042,7 +1039,6 @@ export default function App() {
     };
   }, [cfg.url, cfg.room, connect, stopAllP2p]);
 
-  // Multi-tab BroadcastChannel
   useEffect(() => {
     if (typeof window.BroadcastChannel === 'undefined') return;
     const bc = new BroadcastChannel('kf2_sync');
@@ -1057,7 +1053,6 @@ export default function App() {
     return () => bc.close();
   }, []);
 
-  // Periodic polling fallback, presence ping & TTL sweep
   useEffect(() => {
     const poll = window.setInterval(async () => {
       if (
@@ -1082,22 +1077,7 @@ export default function App() {
       }
     }, 8000);
 
-    const ping = window.setInterval(() => {
-      const myName =
-        (cfgRef.current.name || getDefaultDeviceName()).trim() || getDefaultDeviceName();
-      api(`/devices/${devIdRef.current}`, 'PUT', { name: myName, ts: Date.now() })
-        .then(() => api<Record<string, { name?: string; ts?: number }> | null>('/devices'))
-        .then((devs) => {
-          if (!devs) return;
-          const lim = Date.now() - 10 * 60 * 1000;
-          const names = Object.values(devs)
-            .filter((d) => d && (d.ts || 0) > lim)
-            .map((d) => (d.name || 'Perangkat').trim());
-          setActiveDevices(Array.from(new Set(names)));
-        })
-        .catch(() => undefined);
-    }, 240000);
-
+    const ping = window.setInterval(refreshPresence, 240000);
     const sweep = window.setInterval(sweepExpired, 3600000);
 
     const onVis = () => {
@@ -1117,9 +1097,8 @@ export default function App() {
       window.clearInterval(sweep);
       document.removeEventListener('visibilitychange', onVis);
     };
-  }, [api, connect, handleNewFiles, handleRulesError, sweepExpired]);
+  }, [api, connect, handleNewFiles, handleRulesError, refreshPresence, sweepExpired]);
 
-  // Upload pipeline
   const uploadOne = useCallback(
     async (rawFile: File, skipCompress = false, resumeId?: string) => {
       const f = skipCompress ? rawFile : await compressImageIfNeeded(rawFile, cfgRef.current.cmp);
@@ -1134,6 +1113,7 @@ export default function App() {
       const id = resumeId || `${Date.now().toString(36)}${randomId(4)}`;
       const totalChunks = useP2p ? 1 : Math.max(1, Math.ceil(f.size / CHUNK_SIZE));
       const ac = new AbortController();
+      let lastEmit = 0;
 
       setUploadTasks((prev) => [
         {
@@ -1150,7 +1130,12 @@ export default function App() {
         ...prev.filter((t) => t.id !== id),
       ]);
 
-      const setTaskState = (patch: Partial<UploadTask>) => {
+      const setTaskState = (patch: Partial<UploadTask>, force = false) => {
+        const now = Date.now();
+        if (!force && patch.progress !== undefined && patch.progress < 100 && now - lastEmit < 100) {
+          return;
+        }
+        lastEmit = now;
         setUploadTasks((prev) => prev.map((t) => (t.id === id ? { ...t, ...patch } : t)));
       };
 
@@ -1183,15 +1168,19 @@ export default function App() {
               todo.slice(i, i + 3).map(async (k) => {
                 let u8 = await readUint8(f.slice(k * CHUNK_SIZE, (k + 1) * CHUNK_SIZE));
                 if (pass) u8 = await encryptBytes(u8, pass, room);
-                const s = await blobToBase64(new Blob([u8 as BlobPart]));
+                // Fast synchronous base64 conversion avoids extra Blob + FileReader overhead
+                const s = uint8ToBase64(u8);
                 await retryAsync(() => api(`/chunks/${id}/${k}`, 'PUT', s, ac.signal));
                 done++;
                 bytes += u8.length;
                 const pct = Math.round((done / totalChunks) * 100);
-                setTaskState({
-                  progress: pct,
-                  statusText: `Mengunggah ${pct}%${formatSpeed(t0, bytes, todo.length * CHUNK_SIZE)}`,
-                });
+                setTaskState(
+                  {
+                    progress: pct,
+                    statusText: `Mengunggah ${pct}%${formatSpeed(t0, bytes, todo.length * CHUNK_SIZE)}`,
+                  },
+                  pct >= 100
+                );
               })
             );
           }
@@ -1237,12 +1226,15 @@ export default function App() {
         toast(useP2p ? `Siap P2P: ${metaObj.name} (biarkan halaman terbuka)` : `Terkirim: ${metaObj.name}`);
       } catch (err) {
         const e = err as Error;
-        setTaskState({
-          failed: true,
-          cancelled: e.name === 'AbortError',
-          error: e.name === 'AbortError' ? 'Dibatalkan' : e.message,
-          statusText: e.name === 'AbortError' ? 'Dibatalkan' : `Gagal: ${e.message}`,
-        });
+        setTaskState(
+          {
+            failed: true,
+            cancelled: e.name === 'AbortError',
+            error: e.name === 'AbortError' ? 'Dibatalkan' : e.message,
+            statusText: e.name === 'AbortError' ? 'Dibatalkan' : `Gagal: ${e.message}`,
+          },
+          true
+        );
         if (e.message === 'RULES') handleRulesError();
         else if (e.name !== 'AbortError') setErrorMsg(e.message);
       } finally {
@@ -1278,9 +1270,8 @@ export default function App() {
   );
 
   const sendText = useCallback(
-    async (override?: string) => {
-      const value = typeof override === 'string' ? override : textInput;
-      if (!value.trim()) return;
+    async (value: string): Promise<boolean> => {
+      if (!value.trim()) return false;
       const id = `${Date.now().toString(36)}${randomId(4)}`;
       setSendingText(true);
       try {
@@ -1307,20 +1298,21 @@ export default function App() {
         await api(`/files/${id}`, 'PUT', payload);
         seenIdsRef.current.add(id);
         setFiles((prev) => ({ ...prev, [id]: payload }));
-        if (typeof override !== 'string') setTextInput('');
         toast('Teks terkirim');
+        return true;
       } catch (err) {
         const e = err as Error;
         if (e.message === 'RULES') handleRulesError();
         else setErrorMsg(e.message);
+        return false;
       } finally {
         setSendingText(false);
       }
     },
-    [api, handleRulesError, textInput, toast]
+    [api, handleRulesError, toast]
   );
 
-  const handleClipboardSend = async () => {
+  const handleClipboardSend = useCallback(async () => {
     try {
       if (navigator.clipboard && 'read' in navigator.clipboard) {
         const items = await navigator.clipboard.read();
@@ -1343,9 +1335,8 @@ export default function App() {
     } catch {
       toast('Izinkan akses clipboard pada browser ini');
     }
-  };
+  }, [enqueueFiles, sendText, toast]);
 
-  // Global keyboard shortcuts & paste
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
       const pasted = Array.from(e.clipboardData?.files || []);
@@ -1405,44 +1396,49 @@ export default function App() {
     };
   }, [enqueueFiles]);
 
-  const deleteItem = (id: string) => {
-    setConfirmState({
-      title: 'Hapus kiriman',
-      message: 'Hapus kiriman ini dari server secara permanen?',
-      confirmLabel: 'Hapus',
-      danger: true,
-      onConfirm: async () => {
-        setConfirmState(null);
-        const m = filesRef.current[id];
-        try {
-          await api(`/files/${id}`, 'DELETE');
-          if (!m || m.kind !== 'text') {
-            await api(`/chunks/${id}`, 'DELETE');
-            api(`/p2p/${id}`, 'DELETE').catch(() => undefined);
+  const deleteItem = useCallback(
+    (id: string) => {
+      setConfirmState({
+        title: 'Hapus kiriman',
+        message: 'Hapus kiriman ini dari server secara permanen?',
+        confirmLabel: 'Hapus',
+        danger: true,
+        onConfirm: async () => {
+          setConfirmState(null);
+          const m = filesRef.current[id];
+          try {
+            await api(`/files/${id}`, 'DELETE');
+            if (!m || m.kind !== 'text') {
+              await api(`/chunks/${id}`, 'DELETE');
+              api(`/p2p/${id}`, 'DELETE').catch(() => undefined);
+            }
+            await cacheDeleteBlob(id);
+            setFiles((prev) => {
+              const copy = { ...prev };
+              delete copy[id];
+              return copy;
+            });
+            setPreviews((prev) => {
+              if (prev[id]) URL.revokeObjectURL(prev[id].url);
+              const copy = { ...prev };
+              delete copy[id];
+              return copy;
+            });
+            toast('Kiriman dihapus');
+          } catch (err) {
+            const e = err as Error;
+            setErrorMsg(e.message === 'RULES' ? 'Ditolak Firebase (cek Rules)' : e.message);
           }
-          await cacheDeleteBlob(id);
-          setFiles((prev) => {
-            const copy = { ...prev };
-            delete copy[id];
-            return copy;
-          });
-          setPreviews((prev) => {
-            if (prev[id]) URL.revokeObjectURL(prev[id].url);
-            const copy = { ...prev };
-            delete copy[id];
-            return copy;
-          });
-          toast('Kiriman dihapus');
-        } catch (err) {
-          const e = err as Error;
-          setErrorMsg(e.message === 'RULES' ? 'Ditolak Firebase (cek Rules)' : e.message);
-        }
-      },
-    });
-  };
+        },
+      });
+    },
+    [api, toast]
+  );
 
-  const deleteAllItems = () => {
-    const count = Object.keys(filesRef.current).filter((k) => isItemReady(filesRef.current[k])).length;
+  const deleteAllItems = useCallback(() => {
+    const count = Object.keys(filesRef.current).filter((k) =>
+      isItemReady(filesRef.current[k])
+    ).length;
     if (!count) {
       toast('Ruang sudah kosong');
       return;
@@ -1467,46 +1463,80 @@ export default function App() {
         }
       },
     });
-  };
+  }, [api, toast]);
 
-  const isBlurred = (id: string) =>
-    cfg.blurTxt ? !unblurredSet.has(id) : blurredSet.has(id);
+  const isBlurred = useCallback(
+    (id: string) => (cfg.blurTxt ? !unblurredSet.has(id) : blurredSet.has(id)),
+    [blurredSet, cfg.blurTxt, unblurredSet]
+  );
 
-  const toggleBlur = (id: string) => {
-    if (isBlurred(id)) {
-      setBlurredSet((prev) => {
-        const next = new Set(prev);
-        next.delete(id);
-        return next;
-      });
-      setUnblurredSet((prev) => new Set(prev).add(id));
-    } else {
-      setUnblurredSet((prev) => {
-        const next = new Set(prev);
-        next.delete(id);
-        return next;
-      });
-      setBlurredSet((prev) => new Set(prev).add(id));
-    }
-  };
+  const toggleBlur = useCallback(
+    (id: string) => {
+      const currentlyBlurred = cfgRef.current.blurTxt
+        ? !unblurredSet.has(id)
+        : blurredSet.has(id);
+      if (currentlyBlurred) {
+        setBlurredSet((prev) => {
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+        setUnblurredSet((prev) => new Set(prev).add(id));
+      } else {
+        setUnblurredSet((prev) => {
+          const next = new Set(prev);
+          next.delete(id);
+          return next;
+        });
+        setBlurredSet((prev) => new Set(prev).add(id));
+      }
+    },
+    [blurredSet, unblurredSet]
+  );
 
-  const closePreview = (id: string) => {
+  const closePreview = useCallback((id: string) => {
     setPreviews((prev) => {
       if (prev[id]) URL.revokeObjectURL(prev[id].url);
       const copy = { ...prev };
       delete copy[id];
       return copy;
     });
-  };
+  }, []);
 
-  const { visibleItems, allCount, totalBytes } = useMemo(() => {
+  const handleCopied = useCallback((id: string) => {
+    setCopiedId(id);
+    if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+    copiedTimerRef.current = window.setTimeout(() => setCopiedId(null), 1500);
+  }, []);
+
+  const handleOpenLightbox = useCallback((url: string, name: string) => {
+    setLightbox({ url, name });
+  }, []);
+
+  const handleRetryUpload = useCallback(
+    (task: UploadTask) => {
+      uploadOne(task.file, true, task.id);
+    },
+    [uploadOne]
+  );
+
+  const handleDismissUpload = useCallback(
+    (taskId: string) => {
+      api(`/chunks/${taskId}`, 'DELETE').catch(() => undefined);
+      setUploadTasks((prev) => prev.filter((t) => t.id !== taskId));
+    },
+    [api]
+  );
+
+  const { visibleItems, counts, totalBytes } = useMemo(() => {
     void metaVersion;
     const allIds = Object.keys(files)
       .filter((k) => isItemReady(files[k]))
       .sort((a, b) => files[b].ts - files[a].ts);
     const q = searchQuery.trim().toLowerCase();
     let bytes = 0;
-    const list: Array<{ id: string; raw: RawSyncItem; meta: ResolvedMeta }> = [];
+    const nextCounts: FilterCounts = { all: allIds.length, file: 0, image: 0, apk: 0, text: 0 };
+    const list: VisibleSyncItem[] = [];
 
     for (const id of allIds) {
       const raw = files[id];
@@ -1514,7 +1544,14 @@ export default function App() {
       const isTxt = raw.kind === 'text';
       const isImg = !isTxt && meta.ok && /^image\//.test(meta.type || '');
       const isApkItem = !isTxt && isApkFile(meta);
-      if (!isTxt && meta.ok) bytes += meta.size || 0;
+      if (isTxt) nextCounts.text++;
+      else {
+        nextCounts.file++;
+        if (meta.ok) bytes += meta.size || 0;
+        if (isImg) nextCounts.image++;
+        if (isApkItem) nextCounts.apk++;
+      }
+
       if (filterMode === 'file' && isTxt) continue;
       if (filterMode === 'image' && !isImg) continue;
       if (filterMode === 'apk' && !isApkItem) continue;
@@ -1527,10 +1564,10 @@ export default function App() {
       }
       list.push({ id, raw, meta });
     }
-    return { visibleItems: list, allCount: allIds.length, totalBytes: bytes };
+    return { visibleItems: list, counts: nextCounts, totalBytes: bytes };
   }, [files, filterMode, metaVersion, resolveMetaSync, searchQuery]);
 
-  const handleManualRefresh = async () => {
+  const handleManualRefresh = useCallback(async () => {
     setRefreshing(true);
     try {
       const [data, devs] = await Promise.all([
@@ -1557,7 +1594,7 @@ export default function App() {
     } finally {
       setRefreshing(false);
     }
-  };
+  }, [api, handleNewFiles, handleRulesError, toast]);
 
   const handleCopyRoomInline = async () => {
     const ok = await copyTextToClipboard(cfg.room);
@@ -1570,55 +1607,17 @@ export default function App() {
     }
   };
 
-  const handleSaveSettings = (next: SyncConfig) => {
-    metaCacheRef.current.clear();
-    clearCryptoCache();
-    updateConfig(next);
-    if (next.url === cfg.url && next.room === cfg.room) {
-      connect();
-    }
-  };
-
-  const renderItemIcon = (isTxt: boolean, meta: ResolvedMeta) => {
-    if (meta.ok && isSafeImageDataUrl(meta.th)) {
-      return (
-        <img
-          src={meta.th}
-          alt={meta.name}
-          referrerPolicy="no-referrer"
-          className="h-11 w-11 rounded-xl object-cover border border-slate-200 dark:border-slate-800 shrink-0"
-        />
-      );
-    }
-    let Icon = FileIcon;
-    let tint = 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300';
-    if (!meta.ok) {
-      Icon = Lock;
-      tint = 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400';
-    } else if (isTxt) {
-      Icon = FileText;
-      tint = 'bg-teal-50 text-teal-700 dark:bg-teal-950/60 dark:text-teal-300';
-    } else if (isApkFile(meta)) {
-      Icon = Package;
-      tint = 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300';
-    } else if (/^image\//.test(meta.type)) {
-      Icon = ImageIcon;
-      tint = 'bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300';
-    } else if (/^video\//.test(meta.type)) {
-      Icon = Film;
-      tint = 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300';
-    } else if (/^audio\//.test(meta.type)) {
-      Icon = Music;
-      tint = 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300';
-    }
-    return (
-      <div className={`flex h-11 w-11 items-center justify-center rounded-xl shrink-0 ${tint}`}>
-        <Icon className="h-5 w-5" />
-      </div>
-    );
-  };
-
-  const showInstallInHeader = !isInstalled && (isInstallable || isIOS);
+  const handleSaveSettings = useCallback(
+    (next: SyncConfig) => {
+      metaCacheRef.current.clear();
+      clearCryptoCache();
+      updateConfig(next);
+      if (next.url === cfgRef.current.url && next.room === cfgRef.current.room) {
+        connect();
+      }
+    },
+    [connect, updateConfig]
+  );
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 transition-colors">
@@ -1637,10 +1636,9 @@ export default function App() {
         </div>
       )}
 
-      {/* Clean 3-zone top bar */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-950/90 backdrop-blur-md">
-        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-8 px-4">
-          {/* Zone 1: Brand */}
+      {/* Clean 3-zone top bar (48px mobile / 56px desktop) */}
+      <header className="sticky top-0 z-30 border-b border-slate-200 dark:border-slate-800 bg-white/92 dark:bg-slate-950/92 backdrop-blur-md">
+        <div className="mx-auto flex h-12 md:h-14 max-w-6xl items-center justify-between gap-8 px-4">
           <button
             type="button"
             onClick={() => setTab('sync')}
@@ -1649,7 +1647,6 @@ export default function App() {
             Kirim File
           </button>
 
-          {/* Zone 2: Primary nav */}
           <nav className="hidden md:flex items-center gap-7 text-sm font-medium">
             {(
               [
@@ -1673,25 +1670,21 @@ export default function App() {
             ))}
           </nav>
 
-          {/* Zone 3: Single primary action */}
           <div className="flex items-center shrink-0">
-            {showInstallInHeader ? (
-              <PWAInstallButton compact />
-            ) : (
-              <button
-                type="button"
-                onClick={toggleTheme}
-                aria-label={isDark ? 'Mode terang' : 'Mode gelap'}
-                className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-900 transition"
-              >
-                {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={isDark ? 'Mode terang' : 'Mode gelap'}
+              title={isDark ? 'Mode terang' : 'Mode gelap'}
+              className="inline-flex h-9 w-9 md:h-10 md:w-10 items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-900 transition-colors"
+            >
+              {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-4 py-5 pb-24 md:pb-10">
+      <main className="mx-auto max-w-6xl px-4 py-4 md:py-5 pb-20 md:pb-10">
         {/* Quiet live room & device strip */}
         <div className="mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs text-slate-500 dark:text-slate-400">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
@@ -1701,18 +1694,22 @@ export default function App() {
               type="button"
               onClick={handleCopyRoomInline}
               title="Salin kode ruang"
-              className="inline-flex items-center gap-1 font-mono text-slate-600 dark:text-slate-300 hover:text-sky-600 dark:hover:text-sky-400 transition"
+              className="inline-flex items-center gap-1 font-mono text-slate-600 dark:text-slate-300 hover:text-sky-600 dark:hover:text-sky-400 transition-colors"
             >
               <span>
                 {cfg.room.slice(0, 6)}…{cfg.room.slice(-4)}
               </span>
-              {roomCopied ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+              {roomCopied ? (
+                <Check className="h-3 w-3 text-emerald-600" />
+              ) : (
+                <Copy className="h-3 w-3" />
+              )}
             </button>
             <span aria-hidden="true">·</span>
             <button
               type="button"
               onClick={() => setShowQrModal(true)}
-              className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-300 hover:text-sky-600 dark:hover:text-sky-400 transition whitespace-nowrap"
+              className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-300 hover:text-sky-600 dark:hover:text-sky-400 transition-colors whitespace-nowrap"
             >
               <QrCode className="h-3.5 w-3.5" />
               <span>QR</span>
@@ -1740,7 +1737,7 @@ export default function App() {
             type="button"
             onClick={connect}
             title="Ketuk untuk menyambung ulang"
-            className={`inline-flex items-center gap-1.5 font-medium transition hover:opacity-80 whitespace-nowrap ${
+            className={`inline-flex items-center gap-1.5 font-medium transition-opacity hover:opacity-80 whitespace-nowrap ${
               statusKind === 'on'
                 ? 'text-emerald-700 dark:text-emerald-400'
                 : statusKind === 'off'
@@ -1780,590 +1777,81 @@ export default function App() {
 
         {tab === 'sync' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-            {/* Left column: Compact composer */}
-            <section className="lg:col-span-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-4">
-              {/* Mobile segmented switcher so inbox stays visible quickly */}
-              <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 dark:bg-slate-950 p-1 lg:hidden">
-                <button
-                  type="button"
-                  onClick={() => setComposerTab('file')}
-                  className={`rounded-lg py-2 text-xs font-semibold transition min-h-[38px] ${
-                    composerTab === 'file'
-                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  Kirim File
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setComposerTab('text')}
-                  className={`rounded-lg py-2 text-xs font-semibold transition min-h-[38px] ${
-                    composerTab === 'text'
-                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  Kirim Teks
-                </button>
-              </div>
-
-              {/* File composer */}
-              <div className={`space-y-3 ${composerTab === 'text' ? 'hidden lg:block' : ''}`}>
-                <div
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => fileInputRef.current?.click()}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      fileInputRef.current?.click();
-                    }
-                  }}
-                  className="flex flex-col items-center justify-center rounded-xl border-2 border-dashed border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950/50 px-4 py-6 text-center cursor-pointer transition hover:border-sky-400 dark:hover:border-sky-500"
-                >
-                  <Upload className="h-6 w-6 text-sky-600 dark:text-sky-400 mb-2" />
-                  <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Pilih atau seret file
-                  </span>
-                  <span className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                    Maks. {formatBytes(MAX_SERVER_FILE_SIZE)} · Ctrl+V gambar di PC
-                  </span>
-                </div>
-
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  className="hidden"
-                  onChange={(e) => {
-                    enqueueFiles(Array.from(e.target.files || []));
-                    e.target.value = '';
-                  }}
-                />
-                <input
-                  ref={folderInputRef}
-                  type="file"
-                  className="hidden"
-                  {...({ webkitdirectory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
-                  onChange={(e) => {
-                    enqueueFiles(Array.from(e.target.files || []), true);
-                    e.target.value = '';
-                  }}
-                />
-
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => folderInputRef.current?.click()}
-                    className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition min-h-[42px] whitespace-nowrap"
-                  >
-                    <FolderUp className="h-4 w-4 shrink-0" />
-                    <span>Folder</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleClipboardSend}
-                    className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition min-h-[42px] whitespace-nowrap"
-                  >
-                    <Clipboard className="h-4 w-4 shrink-0" />
-                    <span>Clipboard</span>
-                  </button>
-                </div>
-
-                {/* Compact send options */}
-                <div className="grid grid-cols-3 gap-1.5 pt-1">
-                  {(
-                    [
-                      { key: 'cmp', label: 'Kompres', active: cfg.cmp },
-                      { key: 'zip', label: 'ZIP', active: cfg.zip },
-                      { key: 'p2p', label: 'P2P', active: cfg.p2p },
-                    ] as const
-                  ).map((opt) => (
-                    <button
-                      key={opt.key}
-                      type="button"
-                      aria-pressed={opt.active}
-                      onClick={() => quickUpdateConfig({ [opt.key]: !opt.active })}
-                      className={`rounded-xl border px-2.5 py-2 text-xs font-semibold transition min-h-[38px] whitespace-nowrap ${
-                        opt.active
-                          ? 'border-sky-600 bg-sky-50 text-sky-700 dark:border-sky-500 dark:bg-sky-950/60 dark:text-sky-300'
-                          : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/60'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Text composer */}
-              <div
-                className={`border-t border-slate-200 dark:border-slate-800 pt-4 ${
-                  composerTab === 'file' ? 'hidden lg:block' : 'border-t-0 pt-0 lg:border-t lg:pt-4'
-                }`}
-              >
-                <textarea
-                  value={textInput}
-                  onChange={(e) => setTextInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-                      e.preventDefault();
-                      sendText();
-                    }
-                  }}
-                  placeholder="Tulis teks, catatan, atau tempel tautan…"
-                  rows={3}
-                  className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3.5 py-2.5 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20 resize-y"
-                />
-                <div className="mt-2.5 flex items-center justify-between gap-2">
-                  <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                    {textInput.length > 0 ? `${textInput.length} karakter` : 'Ctrl+Enter kirim'}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={sendingText || !textInput.trim()}
-                    onClick={() => sendText()}
-                    className="inline-flex items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-700 disabled:opacity-45 transition min-h-[40px] whitespace-nowrap"
-                  >
-                    <Send className="h-3.5 w-3.5" />
-                    <span>Kirim Teks</span>
-                  </button>
-                </div>
-              </div>
-            </section>
-
-            {/* Right column: Spacious synced inbox */}
-            <section className="lg:col-span-8 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                    Daftar Kiriman
-                  </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                    {allCount
-                      ? `${allCount} item${totalBytes > 0 ? ` · ${formatBytes(totalBytes)}` : ''} · otomatis kedaluwarsa ${TTL_HOURS} jam`
-                      : 'Sinkron real-time dengan PC & HP di ruang ini'}
-                  </p>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={handleManualRefresh}
-                    disabled={refreshing}
-                    aria-label="Muat ulang daftar"
-                    title="Muat ulang daftar"
-                    className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition"
-                  >
-                    <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
-                  </button>
-                  {allCount > 0 && (
-                    <button
-                      type="button"
-                      onClick={deleteAllItems}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 transition min-h-[40px] whitespace-nowrap"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      <span>Hapus semua</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {allCount > 0 && (
-                <div className="mt-4 flex flex-col sm:flex-row sm:items-center gap-2">
-                  <div className="relative flex-1 min-w-0">
-                    <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
-                    <input
-                      ref={searchInputRef}
-                      type="text"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Cari file, teks, atau pengirim…"
-                      className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 pl-9 pr-3 py-2 text-sm text-slate-900 dark:text-slate-100 outline-none focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20"
-                    />
-                  </div>
-                  <div className="flex items-center gap-1 overflow-x-auto rounded-xl bg-slate-100 dark:bg-slate-950 p-1 shrink-0">
-                    {(
-                      [
-                        { id: 'all', label: 'Semua' },
-                        { id: 'file', label: 'File' },
-                        { id: 'image', label: 'Foto' },
-                        { id: 'apk', label: 'APK' },
-                        { id: 'text', label: 'Teks' },
-                      ] as const
-                    ).map((mode) => (
-                      <button
-                        key={mode.id}
-                        type="button"
-                        onClick={() => setFilterMode(mode.id)}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition min-h-[34px] whitespace-nowrap shrink-0 ${
-                          filterMode === mode.id
-                            ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
-                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                        }`}
-                      >
-                        {mode.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Active / failed uploads */}
-              {uploadTasks.length > 0 && (
-                <div className="mt-4 divide-y divide-slate-200 dark:divide-slate-800 border-b border-slate-200 dark:border-slate-800 pb-2">
-                  {uploadTasks.map((task) => (
-                    <div key={task.id} className="py-3 first:pt-1">
-                      <div className="flex items-start gap-3">
-                        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-sky-50 dark:bg-sky-950/60 text-sky-600 dark:text-sky-400 shrink-0">
-                          <Upload className="h-4 w-4" />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 break-all">
-                            {task.name}
-                          </div>
-                          <div className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                            {formatBytes(task.size)} · {task.statusText}
-                          </div>
-                          {!task.failed && (
-                            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
-                              <div
-                                className="h-full rounded-full kf-bar-fill transition-[width] duration-200"
-                                style={{ width: `${task.progress}%` }}
-                              />
-                            </div>
-                          )}
-                          <div className="mt-2 flex flex-wrap gap-2">
-                            {!task.failed ? (
-                              <button
-                                type="button"
-                                onClick={() => task.controller?.abort()}
-                                className="rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
-                              >
-                                Batal
-                              </button>
-                            ) : (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => uploadOne(task.file, true, task.id)}
-                                  className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-700"
-                                >
-                                  Lanjutkan
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    api(`/chunks/${task.id}`, 'DELETE').catch(() => undefined);
-                                    setUploadTasks((prev) => prev.filter((t) => t.id !== task.id));
-                                  }}
-                                  className="rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300"
-                                >
-                                  Tutup
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {/* Empty state */}
-              {allCount === 0 && uploadTasks.length === 0 && (
-                <div className="py-16 text-center">
-                  <ArrowLeftRight className="mx-auto h-7 w-7 text-slate-300 dark:text-slate-700 mb-3" />
-                  <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
-                    Ruang masih kosong
-                  </p>
-                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                    Kirim file, foto, APK, atau teks dari komputer atau HP — akan langsung tampil di sini.
-                  </p>
-                </div>
-              )}
-
-              {allCount > 0 && visibleItems.length === 0 && (
-                <div className="py-12 text-center text-sm text-slate-500 dark:text-slate-400">
-                  Tidak ada kiriman yang cocok dengan pencarian atau filter.
-                </div>
-              )}
-
-              {/* Clean item list */}
-              {visibleItems.length > 0 && (
-                <div className="mt-3 divide-y divide-slate-200 dark:divide-slate-800">
-                  {visibleItems.map(({ id, raw, meta }) => {
-                    const isTxt = raw.kind === 'text';
-                    const isApk = !isTxt && isApkFile(meta);
-                    const tr = transfers[id];
-                    const dl = dlMap[id];
-                    const pv = previews[id];
-                    const blurred = isTxt && meta.ok && isBlurred(id);
-                    const isUrl = isTxt && meta.ok && isHttpUrl(meta.text);
-                    const pKind = !isTxt ? getPreviewKind(meta) : '';
-                    const isMine = raw.d === devIdRef.current;
-
-                    return (
-                      <article key={id} className="py-4 first:pt-2 last:pb-1">
-                        <div className="flex items-start gap-3">
-                          {renderItemIcon(isTxt, meta)}
-                          <div className="min-w-0 flex-1">
-                            {isTxt ? (
-                              <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                                <span className="font-semibold text-slate-800 dark:text-slate-200">
-                                  {raw.from || 'Perangkat'}
-                                </span>{' '}
-                                · {isMine ? 'Terkirim' : 'Diterima'} ·{' '}
-                                {new Date(raw.ts).toLocaleString('id-ID')}
-                              </p>
-                            ) : (
-                              <>
-                                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 break-words leading-snug">
-                                  {meta.ok ? meta.name : meta.msg}
-                                </h3>
-                                <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                                  {isMine ? 'Terkirim' : 'Diterima'} · {raw.from || 'Perangkat'}
-                                  {meta.ok ? ` · ${formatBytes(meta.size)}` : ''} ·{' '}
-                                  {new Date(raw.ts).toLocaleString('id-ID')}
-                                </p>
-                              </>
-                            )}
-
-                            {isTxt && (
-                              <div
-                                onClick={blurred ? () => toggleBlur(id) : undefined}
-                                className={`mt-2 whitespace-pre-wrap break-words rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 px-3.5 py-2.5 text-sm leading-relaxed max-h-56 overflow-auto ${
-                                  blurred ? 'blur-sm select-none cursor-pointer' : ''
-                                }`}
-                              >
-                                {meta.ok ? meta.text : meta.msg}
-                              </div>
-                            )}
-
-                            {tr && (
-                              <div className="mt-2.5">
-                                <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
-                                  <div
-                                    className="h-full rounded-full kf-bar-fill transition-[width] duration-200"
-                                    style={{ width: `${tr.progress}%` }}
-                                  />
-                                </div>
-                                <div className="mt-1 flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400 tabular-nums">
-                                  <span>{tr.statusText}</span>
-                                  <button
-                                    type="button"
-                                    onClick={() => tr.controller.abort()}
-                                    className="font-semibold text-red-600 dark:text-red-400 hover:underline"
-                                  >
-                                    Batal
-                                  </button>
-                                </div>
-                              </div>
-                            )}
-
-                            {!tr && (
-                              <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                                {isTxt && meta.ok && (
-                                  <>
-                                    <button
-                                      type="button"
-                                      onClick={async () => {
-                                        const ok = await copyTextToClipboard(meta.text);
-                                        if (ok) {
-                                          setCopiedId(id);
-                                          setTimeout(() => setCopiedId(null), 1500);
-                                        } else {
-                                          toast('Gagal menyalin teks');
-                                        }
-                                      }}
-                                      className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-700 transition min-h-[38px]"
-                                    >
-                                      {copiedId === id ? (
-                                        <Check className="h-3.5 w-3.5" />
-                                      ) : (
-                                        <Copy className="h-3.5 w-3.5" />
-                                      )}
-                                      <span>{copiedId === id ? 'Disalin' : 'Salin'}</span>
-                                    </button>
-                                    {isUrl && (
-                                      <a
-                                        href={meta.text.trim()}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition min-h-[38px]"
-                                      >
-                                        <ExternalLink className="h-3.5 w-3.5" />
-                                        <span>Buka link</span>
-                                      </a>
-                                    )}
-                                    <button
-                                      type="button"
-                                      onClick={() => toggleBlur(id)}
-                                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition min-h-[38px]"
-                                    >
-                                      {blurred ? (
-                                        <Eye className="h-3.5 w-3.5" />
-                                      ) : (
-                                        <EyeOff className="h-3.5 w-3.5" />
-                                      )}
-                                      <span>{blurred ? 'Buka' : 'Sensor'}</span>
-                                    </button>
-                                  </>
-                                )}
-
-                                {!isTxt && meta.ok && (
-                                  <>
-                                    {isApk ? (
-                                      <button
-                                        type="button"
-                                        onClick={() => downloadOrPreview(id, false, 'install')}
-                                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 transition min-h-[38px]"
-                                      >
-                                        <Package className="h-3.5 w-3.5" />
-                                        <span>Pasang APK</span>
-                                      </button>
-                                    ) : (
-                                      <button
-                                        type="button"
-                                        onClick={() => downloadOrPreview(id, false)}
-                                        className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-700 transition min-h-[38px]"
-                                      >
-                                        <Download className="h-3.5 w-3.5" />
-                                        <span>
-                                          {raw.kind === 'p2p' ? 'P2P · ' : ''}
-                                          {cfg.burn ? 'Unduh & Hapus' : 'Unduh'}
-                                        </span>
-                                      </button>
-                                    )}
-                                    {isApk && (
-                                      <button
-                                        type="button"
-                                        onClick={() => downloadOrPreview(id, false)}
-                                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition min-h-[38px]"
-                                      >
-                                        <Download className="h-3.5 w-3.5" />
-                                        <span>Unduh</span>
-                                      </button>
-                                    )}
-                                    {dl && (
-                                      <button
-                                        type="button"
-                                        onClick={() => setLocModalId(id)}
-                                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition min-h-[38px]"
-                                      >
-                                        <FolderOpen className="h-3.5 w-3.5" />
-                                        <span>Lokasi file</span>
-                                      </button>
-                                    )}
-                                    {pKind && (
-                                      <button
-                                        type="button"
-                                        onClick={() => downloadOrPreview(id, true)}
-                                        className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition min-h-[38px]"
-                                      >
-                                        <Eye className="h-3.5 w-3.5" />
-                                        <span>Lihat</span>
-                                      </button>
-                                    )}
-                                  </>
-                                )}
-
-                                <button
-                                  type="button"
-                                  onClick={() => deleteItem(id)}
-                                  aria-label="Hapus kiriman"
-                                  title="Hapus"
-                                  className="ml-auto inline-flex h-[38px] w-[38px] items-center justify-center rounded-xl text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40 dark:hover:text-red-400 transition"
-                                >
-                                  <Trash2 className="h-4 w-4" />
-                                </button>
-                              </div>
-                            )}
-
-                            {pv && (
-                              <div className="mt-3 space-y-2">
-                                {pv.kind === 'image' && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setLightbox({ url: pv.url, name: pv.name })}
-                                    className="block rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 cursor-zoom-in"
-                                  >
-                                    <img
-                                      src={pv.url}
-                                      alt={pv.name}
-                                      referrerPolicy="no-referrer"
-                                      className="max-h-72 object-contain"
-                                    />
-                                  </button>
-                                )}
-                                {pv.kind === 'video' && (
-                                  <video
-                                    src={pv.url}
-                                    controls
-                                    className="max-h-80 w-full rounded-xl bg-black"
-                                  />
-                                )}
-                                {pv.kind === 'audio' && (
-                                  <audio src={pv.url} controls className="w-full" />
-                                )}
-                                {pv.kind === 'pdf' && (
-                                  <iframe
-                                    src={pv.url}
-                                    title={pv.name}
-                                    className="h-96 w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white"
-                                  />
-                                )}
-                                {pv.kind === 'text' && (
-                                  <pre className="max-h-72 overflow-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3 font-mono text-xs text-slate-800 dark:text-slate-200 whitespace-pre-wrap break-words">
-                                    {pv.text}
-                                  </pre>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => closePreview(id)}
-                                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-                                >
-                                  <X className="h-3.5 w-3.5" />
-                                  <span>Tutup preview</span>
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      </article>
-                    );
-                  })}
-                </div>
-              )}
-            </section>
+            <ComposerPanel
+              cfg={cfg}
+              sendingText={sendingText}
+              onQuickUpdate={quickUpdateConfig}
+              onEnqueueFiles={enqueueFiles}
+              onSendText={sendText}
+              onClipboardSend={handleClipboardSend}
+              onToast={toast}
+            />
+            <InboxPanel
+              visibleItems={visibleItems}
+              counts={counts}
+              totalBytes={totalBytes}
+              searchQuery={searchQuery}
+              filterMode={filterMode}
+              refreshing={refreshing}
+              uploadTasks={uploadTasks}
+              myDevId={devIdRef.current}
+              burnEnabled={cfg.burn}
+              copiedId={copiedId}
+              dlMap={dlMap}
+              transfers={transfers}
+              previews={previews}
+              isBlurred={isBlurred}
+              searchInputRef={searchInputRef}
+              onSearchChange={setSearchQuery}
+              onFilterChange={setFilterMode}
+              onRefresh={handleManualRefresh}
+              onDeleteAll={deleteAllItems}
+              onRetryUpload={handleRetryUpload}
+              onDismissUpload={handleDismissUpload}
+              onDownload={downloadOrPreview}
+              onClosePreview={closePreview}
+              onOpenLocation={setLocModalId}
+              onOpenLightbox={handleOpenLightbox}
+              onDelete={deleteItem}
+              onToggleBlur={toggleBlur}
+              onCopied={handleCopied}
+              onToast={toast}
+            />
           </div>
         )}
 
-        {tab === 'apk' && <ApkCenterView cfg={cfg} onToast={toast} />}
-
-        {tab === 'settings' && (
-          <SettingsView
-            cfg={cfg}
-            onSave={handleSaveSettings}
-            onQuickUpdate={quickUpdateConfig}
-            onToast={toast}
-            onError={setErrorMsg}
-          />
+        {tab !== 'sync' && (
+          <Suspense
+            fallback={
+              <div className="py-16 text-center text-sm text-slate-500 dark:text-slate-400">
+                Memuat…
+              </div>
+            }
+          >
+            {tab === 'apk' && <ApkCenterView cfg={cfg} onToast={toast} />}
+            {tab === 'settings' && (
+              <SettingsView
+                cfg={cfg}
+                onSave={handleSaveSettings}
+                onQuickUpdate={quickUpdateConfig}
+                onToast={toast}
+                onError={setErrorMsg}
+              />
+            )}
+          </Suspense>
         )}
       </main>
 
-      {/* Mobile bottom navigation */}
+      {/* Mobile bottom navigation (56px — combined sticky height 104px < 15% of mobile viewport) */}
       <nav
         aria-label="Navigasi utama"
         className="fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md md:hidden pb-safe"
       >
-        <div className="grid grid-cols-3 h-16">
+        <div className="grid grid-cols-3 h-14">
           <button
             type="button"
             onClick={() => setTab('sync')}
-            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-semibold transition ${
+            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
               tab === 'sync'
                 ? 'text-sky-600 dark:text-sky-400'
                 : 'text-slate-500 dark:text-slate-400'
@@ -2375,7 +1863,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setTab('apk')}
-            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-semibold transition ${
+            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
               tab === 'apk'
                 ? 'text-sky-600 dark:text-sky-400'
                 : 'text-slate-500 dark:text-slate-400'
@@ -2387,7 +1875,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setTab('settings')}
-            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-semibold transition ${
+            className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold transition-colors ${
               tab === 'settings'
                 ? 'text-sky-600 dark:text-sky-400'
                 : 'text-slate-500 dark:text-slate-400'
@@ -2404,7 +1892,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-20 md:bottom-6 left-1/2 -translate-x-1/2 z-50 max-w-[92vw] rounded-xl bg-slate-900 dark:bg-slate-800 px-4 py-2.5 text-sm font-medium text-white shadow-xl border border-slate-700/60"
+          className="fixed bottom-16 md:bottom-6 left-1/2 -translate-x-1/2 z-50 max-w-[92vw] rounded-xl bg-slate-900 dark:bg-slate-800 px-4 py-2.5 text-sm font-medium text-white shadow-xl border border-slate-700/60"
         >
           {toastMsg}
         </div>
@@ -2425,7 +1913,7 @@ export default function App() {
               type="button"
               onClick={() => setLightbox(null)}
               aria-label="Tutup gambar"
-              className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 hover:bg-white/20 transition shrink-0"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-white/10 hover:bg-white/20 transition-colors shrink-0"
             >
               <X className="h-5 w-5" />
             </button>

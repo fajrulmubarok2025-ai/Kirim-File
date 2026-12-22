@@ -15,18 +15,25 @@ export interface NativeCapabilities {
   isStandalone: boolean;
 }
 
-export function getCapabilities(): NativeCapabilities {
-  const kn = typeof window !== 'undefined' ? window.KirimNative : undefined;
-  const platform = getPlatform();
-  let hasWebShareFiles = false;
+let cachedWebShareFiles: boolean | null = null;
+function detectWebShareFiles(): boolean {
+  if (cachedWebShareFiles !== null) return cachedWebShareFiles;
   try {
     if (typeof navigator !== 'undefined' && typeof navigator.canShare === 'function') {
       const testFile = new File(['x'], 't.txt', { type: 'text/plain' });
-      hasWebShareFiles = navigator.canShare({ files: [testFile] });
+      cachedWebShareFiles = navigator.canShare({ files: [testFile] });
+    } else {
+      cachedWebShareFiles = false;
     }
   } catch {
-    hasWebShareFiles = false;
+    cachedWebShareFiles = false;
   }
+  return cachedWebShareFiles;
+}
+
+export function getCapabilities(): NativeCapabilities {
+  const kn = typeof window !== 'undefined' ? window.KirimNative : undefined;
+  const platform = getPlatform();
   const isStandalone =
     typeof window !== 'undefined' &&
     (window.matchMedia('(display-mode: standalone)').matches ||
@@ -40,7 +47,7 @@ export function getCapabilities(): NativeCapabilities {
     hasNativeInstallUri: Boolean(kn && kn.installSavedUri),
     hasCanInstallPackages: Boolean(kn && kn.canInstallPackages),
     hasFileSystemAccess: typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function',
-    hasWebShareFiles,
+    hasWebShareFiles: detectWebShareFiles(),
     isAndroid: platform === 'android',
     isIOS: platform === 'ios',
     isStandalone,
