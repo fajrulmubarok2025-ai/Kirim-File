@@ -48,6 +48,7 @@ import {
   installNativeSavedApk,
   installViaLegacyNative,
   saveViaNativeChunked,
+  setNativeKeepScreenOn,
 } from './lib/nativeBridge';
 import {
   base64ToUint8,
@@ -211,6 +212,11 @@ export default function App() {
   const switchTab = useCallback((next: TabId) => {
     setTab((prev) => {
       if (prev === next) return prev;
+      try {
+        navigator.vibrate?.(8);
+      } catch {
+        // ignore unsupported vibration
+      }
       setTabDir(TAB_ORDER.indexOf(next) > TAB_ORDER.indexOf(prev) ? 'right' : 'left');
       return next;
     });
@@ -373,6 +379,7 @@ export default function App() {
 
   const wake = useCallback(async (delta: number) => {
     wakeCountRef.current = Math.max(0, wakeCountRef.current + delta);
+    setNativeKeepScreenOn(wakeCountRef.current > 0);
     try {
       const nav = navigator as Navigator & {
         wakeLock?: { request: (type: 'screen') => Promise<WakeLockSentinel> };
@@ -985,6 +992,11 @@ export default function App() {
       setStatusKind('off');
       return;
     }
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setStatusText('Offline');
+      setStatusKind('off');
+      return;
+    }
     setStatusText('Menghubungkan…');
     setStatusKind('wait');
     firstLoadRef.current = true;
@@ -1031,6 +1043,11 @@ export default function App() {
     es.addEventListener('cancel', () => handleRulesError());
 
     es.onerror = async () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setStatusText('Offline');
+        setStatusKind('off');
+        return;
+      }
       setStatusText('Menyambung ulang…');
       setStatusKind('wait');
       if (es.readyState === 2) {
@@ -1055,7 +1072,7 @@ export default function App() {
       if (esRef.current) esRef.current.close();
       stopAllP2p();
     };
-  }, [cfg.url, cfg.room, connect, stopAllP2p]);
+  }, [cfg.url, cfg.room, isOnline, connect, stopAllP2p]);
 
   useEffect(() => {
     if (typeof window.BroadcastChannel === 'undefined') return;
@@ -1627,6 +1644,8 @@ export default function App() {
     }
   };
 
+  const savedCount = useMemo(() => Object.keys(dlMap).length, [dlMap]);
+
   const handleSaveSettings = useCallback(
     (next: SyncConfig) => {
       metaCacheRef.current.clear();
@@ -1710,102 +1729,120 @@ export default function App() {
       </header>
 
       <main className="mx-auto max-w-6xl px-4 py-4 md:py-5 pb-20 md:pb-10">
-        {/* Quiet live room & device strip */}
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs text-slate-500 dark:text-slate-400">
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-            <span className="font-semibold text-slate-800 dark:text-slate-200">{cfg.name}</span>
-            <span aria-hidden="true">·</span>
-            <button
-              type="button"
-              onClick={handleCopyRoomInline}
-              title="Salin kode ruang"
-              className="inline-flex items-center gap-1 font-mono text-slate-600 dark:text-slate-300 hover:text-sky-600 dark:hover:text-sky-400 transition-colors"
-            >
-              <span>
-                {cfg.room.slice(0, 6)}…{cfg.room.slice(-4)}
+        {/* Streamlined 2-row room bar (single clean row on desktop) */}
+        <div className="mb-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+          <div className="flex items-center justify-between gap-3 min-w-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+                {cfg.name}
               </span>
-              {roomCopied ? (
-                <Check className="h-3 w-3 text-emerald-600" />
-              ) : (
-                <Copy className="h-3 w-3" />
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                onClick={handleCopyRoomInline}
+                title="Salin kode ruang"
+                className="inline-flex items-center gap-1 font-mono text-slate-600 dark:text-slate-300 hover:text-sky-600 dark:hover:text-sky-400 transition-colors whitespace-nowrap shrink-0"
+              >
+                <span>
+                  {cfg.room.slice(0, 6)}…{cfg.room.slice(-4)}
+                </span>
+                {roomCopied ? (
+                  <Check className="h-3 w-3 text-emerald-600" />
+                ) : (
+                  <Copy className="h-3 w-3" />
+                )}
+              </button>
+              {cfg.pass && (
+                <Lock
+                  aria-label="Terenkripsi AES-GCM"
+                  className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0"
+                />
               )}
-            </button>
-            <span aria-hidden="true">·</span>
+              {activeDevices.length > 1 && (
+                <span className="hidden lg:inline tabular-nums text-slate-500 dark:text-slate-400 truncate">
+                  · {activeDevices.length} aktif
+                </span>
+              )}
+            </div>
+
             <button
               type="button"
-              onClick={() => setShowQrModal(true)}
-              className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-300 hover:text-sky-600 dark:hover:text-sky-400 transition-colors whitespace-nowrap"
+              onClick={connect}
+              title="Ketuk untuk menyambung ulang"
+              className={`sm:hidden inline-flex items-center gap-1.5 font-medium whitespace-nowrap shrink-0 ${
+                statusKind === 'on'
+                  ? 'text-emerald-700 dark:text-emerald-400'
+                  : statusKind === 'off'
+                    ? 'text-red-600 dark:text-red-400'
+                    : 'text-slate-600 dark:text-slate-400'
+              }`}
             >
-              <QrCode className="h-3.5 w-3.5" />
-              <span>QR</span>
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  statusKind === 'on'
+                    ? 'bg-emerald-500'
+                    : statusKind === 'off'
+                      ? 'bg-red-500'
+                      : 'bg-amber-500'
+                }`}
+              />
+              <span>{statusText}</span>
             </button>
-            <span aria-hidden="true">·</span>
-            <button
-              type="button"
-              onClick={() => setShowDownloads(true)}
-              className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-300 hover:text-sky-600 dark:hover:text-sky-400 transition-colors whitespace-nowrap tabular-nums"
-            >
-              <FolderOpen className="h-3.5 w-3.5" />
-              <span>
-                File tersimpan
-                {Object.keys(dlMap).length > 0 ? ` (${Object.keys(dlMap).length})` : ''}
-              </span>
-            </button>
-            <span aria-hidden="true">·</span>
+          </div>
+
+          <div className="flex items-center gap-3 overflow-x-auto no-scrollbar">
             <button
               type="button"
               onClick={() => setShowQuickShare(true)}
-              className={`inline-flex items-center gap-1 font-medium transition-colors whitespace-nowrap ${
+              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-semibold transition-colors whitespace-nowrap shrink-0 min-h-[32px] ${
                 !isOnline
-                  ? 'text-amber-700 dark:text-amber-400 font-semibold'
-                  : 'text-sky-700 dark:text-sky-400 hover:text-sky-800 dark:hover:text-sky-300'
+                  ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                  : 'bg-sky-50 text-sky-700 hover:bg-sky-100 dark:bg-sky-950/50 dark:text-sky-300 dark:hover:bg-sky-900/60'
               }`}
             >
-              <Share2 className="h-3.5 w-3.5" />
+              <Share2 className="h-3.5 w-3.5 shrink-0" />
               <span>Quick Share</span>
             </button>
-            {activeDevices.length > 0 && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="tabular-nums">
-                  {activeDevices.length} aktif ({activeDevices.slice(0, 3).join(', ')})
-                </span>
-              </>
-            )}
-            {cfg.pass && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-medium">
-                  <Lock className="h-3 w-3" />
-                  Terenkripsi
-                </span>
-              </>
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={connect}
-            title="Ketuk untuk menyambung ulang"
-            className={`inline-flex items-center gap-1.5 font-medium transition-opacity hover:opacity-80 whitespace-nowrap ${
-              statusKind === 'on'
-                ? 'text-emerald-700 dark:text-emerald-400'
-                : statusKind === 'off'
-                  ? 'text-red-600 dark:text-red-400'
-                  : 'text-slate-600 dark:text-slate-400'
-            }`}
-          >
-            <span
-              className={`h-2 w-2 rounded-full ${
+            <button
+              type="button"
+              onClick={() => setShowDownloads(true)}
+              className="inline-flex items-center gap-1.5 font-medium text-slate-600 dark:text-slate-300 hover:text-sky-600 dark:hover:text-sky-400 transition-colors whitespace-nowrap shrink-0 tabular-nums py-1"
+            >
+              <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+              <span>File tersimpan{savedCount > 0 ? ` (${savedCount})` : ''}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowQrModal(true)}
+              className="inline-flex items-center gap-1.5 font-medium text-slate-600 dark:text-slate-300 hover:text-sky-600 dark:hover:text-sky-400 transition-colors whitespace-nowrap shrink-0 py-1"
+            >
+              <QrCode className="h-3.5 w-3.5 shrink-0" />
+              <span>QR</span>
+            </button>
+            <button
+              type="button"
+              onClick={connect}
+              title="Ketuk untuk menyambung ulang"
+              className={`hidden sm:inline-flex items-center gap-1.5 font-medium transition-opacity hover:opacity-80 whitespace-nowrap shrink-0 pl-1 border-l border-slate-200 dark:border-slate-800 ${
                 statusKind === 'on'
-                  ? 'bg-emerald-500'
+                  ? 'text-emerald-700 dark:text-emerald-400'
                   : statusKind === 'off'
-                    ? 'bg-red-500'
-                    : 'bg-amber-500'
+                    ? 'text-red-600 dark:text-red-400'
+                    : 'text-slate-600 dark:text-slate-400'
               }`}
-            />
-            <span>{statusText}</span>
-          </button>
+            >
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  statusKind === 'on'
+                    ? 'bg-emerald-500'
+                    : statusKind === 'off'
+                      ? 'bg-red-500'
+                      : 'bg-amber-500'
+                }`}
+              />
+              <span>{statusText}</span>
+            </button>
+          </div>
         </div>
 
         {errorMsg && (
@@ -1888,7 +1925,6 @@ export default function App() {
                   cfg={cfg}
                   onSavedDownload={saveDownloadRecord}
                   onOpenLocation={setLocModalId}
-                  onOpenDownloadsSheet={() => setShowDownloads(true)}
                   onToast={toast}
                 />
               )}

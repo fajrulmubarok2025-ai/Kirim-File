@@ -276,6 +276,30 @@ export function openNativeDownloads(): boolean {
   return false;
 }
 
+export function checkNativeFileExists(uri?: string): boolean | null {
+  if (!uri) return null;
+  const kn = typeof window !== 'undefined' ? window.KirimNative : undefined;
+  if (kn && kn.fileExists) {
+    try {
+      return Boolean(kn.fileExists(uri));
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function setNativeKeepScreenOn(enabled: boolean): void {
+  const kn = typeof window !== 'undefined' ? window.KirimNative : undefined;
+  if (kn && kn.setKeepScreenOn) {
+    try {
+      kn.setKeepScreenOn(enabled);
+    } catch {
+      // ignore
+    }
+  }
+}
+
 export function openNativeSavedFile(record: DownloadRecord): boolean {
   const kn = window.KirimNative;
   if (kn && kn.openFile && record.uri) {

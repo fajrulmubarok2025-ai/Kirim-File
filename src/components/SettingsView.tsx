@@ -383,15 +383,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="text-xs font-semibold text-slate-600 dark:text-slate-400 mb-2">
               Tema aplikasi
             </div>
-            <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 dark:bg-slate-950 p-1">
+            <div className="relative grid grid-cols-3 rounded-xl bg-slate-100 dark:bg-slate-950 p-1">
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(33.333%-3px)] rounded-lg bg-white dark:bg-slate-800 shadow-xs kf-nav-spring"
+                style={{
+                  transform: `translate3d(${Math.max(
+                    0,
+                    themeOptions.findIndex((o) => o.value === cfg.theme)
+                  ) * 100}%, 0, 0)`,
+                }}
+              />
               {themeOptions.map((opt) => (
                 <button
                   key={opt.label}
                   type="button"
                   onClick={() => onQuickUpdate({ theme: opt.value })}
-                  className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition min-h-[38px] whitespace-nowrap ${
+                  className={`relative z-10 inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition-colors min-h-[38px] whitespace-nowrap ${
                     cfg.theme === opt.value
-                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                      ? 'text-slate-900 dark:text-white'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >

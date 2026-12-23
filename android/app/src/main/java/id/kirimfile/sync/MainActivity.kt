@@ -26,6 +26,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
@@ -95,6 +96,7 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pruneTempCache()
 
         // WebViewAssetLoader menyajikan assets/ lewat origin HTTPS resmi
         // sehingga Web Crypto AES-GCM, IndexedDB, localStorage, SSE & kamera aktif penuh.
@@ -222,6 +224,21 @@ class MainActivity : AppCompatActivity() {
         })
 
         webView.loadUrl(APP_URL)
+    }
+
+    private fun pruneTempCache() {
+        Thread {
+            try {
+                val dir = File(cacheDir, "kirim_apk")
+                if (!dir.exists()) return@Thread
+                val cutoff = System.currentTimeMillis() - 6L * 60L * 60L * 1000L
+                dir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.lastModified() < cutoff) f.delete()
+                }
+            } catch (_: Exception) {
+                // ignore cleanup failure
+            }
+        }.start()
     }
 
     private fun sanitizeName(name: String): String {
@@ -629,6 +646,35 @@ class MainActivity : AppCompatActivity() {
         fun openDownloads(): Boolean = openDownloadsFolder()
 
         @JavascriptInterface
+        fun fileExists(uriString: String): Boolean {
+            return try {
+                val uri = Uri.parse(uriString)
+                if (uri.scheme == "file" && uri.path != null) {
+                    File(uri.path!!).exists()
+                } else {
+                    contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
+                }
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun setKeepScreenOn(enabled: Boolean) {
+            runOnUiThread {
+                try {
+                    if (enabled) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                } catch (_: Exception) {
+                    // ignore
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun canInstallPackages(): Boolean {
             return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 packageManager.canRequestPackageInstalls()
@@ -644,7 +690,7 @@ class MainActivity : AppCompatActivity() {
         fun getAppInfo(): String {
             return JSONObject()
                 .put("sdk", Build.VERSION.SDK_INT)
-                .put("version", "4.0")
+                .put("version", "4.3")
                 .put("origin", APP_URL)
                 .put("downloadsPath", "Penyimpanan Internal / Download")
                 .put("canInstall", canInstallPackages())

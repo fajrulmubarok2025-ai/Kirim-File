@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Camera,
   Check,
   Copy,
   FileUp,
@@ -15,6 +16,7 @@ import {
 import { DownloadRecord } from '../types';
 import { cacheGetBlob, cacheSaveBlob } from '../lib/idb';
 import {
+  checkNativeFileExists,
   getCapabilities,
   saveViaNativeChunked,
   shareBlobFile,
@@ -116,12 +118,28 @@ export const QuickShareModal: React.FC<QuickShareModalProps> = ({
   const [copiedCode, setCopiedCode] = useState<'offer' | 'answer' | null>(null);
   const [savedReceiveId, setSavedReceiveId] = useState<string | null>(null);
   const [qrFits, setQrFits] = useState(false);
+  const [scanningQr, setScanningQr] = useState(false);
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const dcRef = useRef<RTCDataChannel | null>(null);
   const qrRef = useRef<HTMLCanvasElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const scanStreamRef = useRef<MediaStream | null>(null);
+  const scanTimerRef = useRef<number | null>(null);
   const sysFileInputRef = useRef<HTMLInputElement | null>(null);
   const directFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const stopQrScan = useCallback(() => {
+    if (scanTimerRef.current !== null) {
+      window.clearTimeout(scanTimerRef.current);
+      scanTimerRef.current = null;
+    }
+    if (scanStreamRef.current) {
+      scanStreamRef.current.getTracks().forEach((t) => t.stop());
+      scanStreamRef.current = null;
+    }
+    setScanningQr(false);
+  }, []);
 
   const closeRtc = useCallback(() => {
     try {
@@ -139,6 +157,7 @@ export const QuickShareModal: React.FC<QuickShareModalProps> = ({
   }, []);
 
   const resetDirect = useCallback(() => {
+    stopQrScan();
     closeRtc();
     setStage('idle');
     setStatusNote('');
@@ -148,7 +167,7 @@ export const QuickShareModal: React.FC<QuickShareModalProps> = ({
     setRemoteInput('');
     setSavedReceiveId(null);
     setQrFits(false);
-  }, [closeRtc]);
+  }, [closeRtc, stopQrScan]);
 
   useEffect(() => {
     if (!open) {
@@ -161,8 +180,11 @@ export const QuickShareModal: React.FC<QuickShareModalProps> = ({
   }, [open, initialFile, resetDirect]);
 
   useEffect(() => {
-    return () => closeRtc();
-  }, [closeRtc]);
+    return () => {
+      stopQrScan();
+      closeRtc();
+    };
+  }, [closeRtc, stopQrScan]);
 
   const activeQrCode = role === 'send' ? offerCode : answerCode;
   useEffect(() => {
@@ -181,12 +203,71 @@ export const QuickShareModal: React.FC<QuickShareModalProps> = ({
 
   const caps = getCapabilities();
   const hasWebRtc = typeof window !== 'undefined' && typeof window.RTCPeerConnection !== 'undefined';
+  const hasBarcodeDetector =
+    typeof window !== 'undefined' && 'BarcodeDetector' in window && Boolean(navigator.mediaDevices);
   const savedEntries = Object.entries(dlMap)
+    .filter(([, rec]) => checkNativeFileExists(rec.uri) !== false)
     .sort((a, b) => b[1].t - a[1].t)
     .slice(0, 6);
 
+  const startQrScan = async () => {
+    if (scanningQr) {
+      stopQrScan();
+      return;
+    }
+    const BD = (
+      window as unknown as {
+        BarcodeDetector?: new (opts: { formats: string[] }) => {
+          detect: (el: HTMLVideoElement) => Promise<Array<{ rawValue?: string }>>;
+        };
+      }
+    ).BarcodeDetector;
+    if (!BD || !navigator.mediaDevices) {
+      onToast('Pemindai QR tidak tersedia — tempel kode secara manual');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'environment' },
+      });
+      scanStreamRef.current = stream;
+      setScanningQr(true);
+      await new Promise((r) => setTimeout(r, 60));
+      const video = videoRef.current;
+      if (!video) {
+        stopQrScan();
+        return;
+      }
+      video.srcObject = stream;
+      await video.play();
+      const detector = new BD({ formats: ['qr_code'] });
+      const loop = async () => {
+        if (!scanStreamRef.current || !videoRef.current) return;
+        try {
+          const hits = await detector.detect(videoRef.current);
+          const raw = hits[0]?.rawValue?.trim() || '';
+          if (raw.length > 40) {
+            decodeSignal(raw);
+            setRemoteInput(raw);
+            stopQrScan();
+            onToast('Kode QR berhasil dipindai');
+            return;
+          }
+        } catch {
+          // keep scanning until valid signal QR is found
+        }
+        scanTimerRef.current = window.setTimeout(loop, 280);
+      };
+      loop();
+    } catch {
+      stopQrScan();
+      onToast('Izin kamera ditolak atau tidak tersedia');
+    }
+  };
+
   const switchMode = (next: ShareMode) => {
     if (next === mode) return;
+    stopQrScan();
     setModeDir(next === 'direct' ? 'right' : 'left');
     setMode(next);
   };
@@ -318,16 +399,19 @@ export const QuickShareModal: React.FC<QuickShareModalProps> = ({
 
       dc.onopen = () => {
         sendFileOverChannel(dc, file).catch((err) => {
+          closeRtc();
           setStage('error');
           setStatusNote((err as Error).message || 'Gagal mengirim file');
         });
       };
       dc.onerror = () => {
+        closeRtc();
         setStage('error');
         setStatusNote('Gagal tersambung — pastikan kedua perangkat di Wi-Fi atau Hotspot yang sama.');
       };
       pc.onconnectionstatechange = () => {
         if (pc.connectionState === 'failed') {
+          closeRtc();
           setStage('error');
           setStatusNote('Koneksi gagal. Pastikan kedua perangkat terhubung ke Hotspot / Wi-Fi lokal yang sama.');
         }
@@ -820,12 +904,33 @@ export const QuickShareModal: React.FC<QuickShareModalProps> = ({
 
                   {stage === 'wait-answer' && (
                     <div className="space-y-2">
-                      <label
-                        htmlFor="qs-answer-input"
-                        className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
-                      >
-                        2. Tempel Kode Jawab dari penerima
-                      </label>
+                      <div className="flex items-center justify-between gap-2">
+                        <label
+                          htmlFor="qs-answer-input"
+                          className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                        >
+                          2. Tempel Kode Jawab dari penerima
+                        </label>
+                        {hasBarcodeDetector && (
+                          <button
+                            type="button"
+                            onClick={startQrScan}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                          >
+                            <Camera className="h-3 w-3" />
+                            <span>{scanningQr ? 'Stop' : 'Pindai QR'}</span>
+                          </button>
+                        )}
+                      </div>
+                      {scanningQr && (
+                        <video
+                          ref={videoRef}
+                          playsInline
+                          muted
+                          onClick={stopQrScan}
+                          className="w-full max-h-44 rounded-xl object-cover bg-slate-950 cursor-pointer"
+                        />
+                      )}
                       <textarea
                         id="qs-answer-input"
                         value={remoteInput}
@@ -849,12 +954,33 @@ export const QuickShareModal: React.FC<QuickShareModalProps> = ({
                 <div className="space-y-3">
                   {stage === 'idle' || stage === 'error' ? (
                     <div className="space-y-2">
-                      <label
-                        htmlFor="qs-offer-input"
-                        className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
-                      >
-                        1. Tempel Kode Kirim dari pengirim
-                      </label>
+                      <div className="flex items-center justify-between gap-2">
+                        <label
+                          htmlFor="qs-offer-input"
+                          className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+                        >
+                          1. Tempel Kode Kirim dari pengirim
+                        </label>
+                        {hasBarcodeDetector && (
+                          <button
+                            type="button"
+                            onClick={startQrScan}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                          >
+                            <Camera className="h-3 w-3" />
+                            <span>{scanningQr ? 'Stop' : 'Pindai QR'}</span>
+                          </button>
+                        )}
+                      </div>
+                      {scanningQr && (
+                        <video
+                          ref={videoRef}
+                          playsInline
+                          muted
+                          onClick={stopQrScan}
+                          className="w-full max-h-44 rounded-xl object-cover bg-slate-950 cursor-pointer"
+                        />
+                      )}
                       <textarea
                         id="qs-offer-input"
                         value={remoteInput}

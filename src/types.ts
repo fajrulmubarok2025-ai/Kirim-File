@@ -91,6 +91,7 @@ export interface KirimNativeBridge {
   openFile?: (uri: string, mimeType: string) => boolean | string;
   openDownloads?: () => boolean;
   fileExists?: (uri: string) => boolean;
+  setKeepScreenOn?: (enabled: boolean) => void;
   canInstallPackages?: () => boolean;
   openInstallSettings?: () => boolean;
   getAppInfo?: () => string;
